@@ -299,9 +299,16 @@ impl<'a> Session<'a> {
         sleep_until(5000, done)
     }
 
+    /// The size the pointer's absolute position is scaled to: the main
+    /// screen, as the desktop does (the whole picture when the driver
+    /// lists no screens).
     fn size(&self) -> (u64, u64) {
         let sp = screen_page(&self.s.dev[self.gpu].unwrap());
-        (load(&sp.width), load(&sp.height))
+        if load(&sp.screens) > 0 {
+            (load(&sp.rects[0][2]), load(&sp.rects[0][3]))
+        } else {
+            (load(&sp.width), load(&sp.height))
+        }
     }
 
     /// Start the apps the desktop asked for meanwhile (the dock, an undo
