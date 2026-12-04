@@ -314,6 +314,28 @@ pub mod linux {
     pub const ON: u64 = 1;
     pub const TLS: u64 = 2;
     pub const JUMP: u64 = 3;
+    /// Make this stopped thread a copy of another (`a`: its handle; the
+    /// other is stopped or waiting for the answer to a Linux request):
+    /// every register, the FPU and vector state, and the request it was
+    /// making. `b` holds [`clone`] flags; with [`clone::SP`] and
+    /// [`clone::TLS`] the copy's stack and thread pointer come from the
+    /// next two words (decision 167). A thread waiting for an answer may
+    /// also be the copy: then it goes on as the other was, and the answer
+    /// it gets is its result.
+    pub const CLONE: u64 = 4;
+    /// Read four registers from index `a` (the order is the processor's;
+    /// see the Linux world). Stopped or waiting threads only.
+    pub const REGS: u64 = 5;
+    /// Write `b` (at most 3) registers from index `a`, values in the next
+    /// words. Stopped or waiting threads only.
+    pub const SET_REGS: u64 = 6;
+    /// [`CLONE`] flags.
+    pub mod clone {
+        /// The copy's pending Linux request answers 0 (fork's child).
+        pub const CHILD: u64 = 1;
+        pub const SP: u64 = 2;
+        pub const TLS: u64 = 4;
+    }
     /// Linux call numbers are below this.
     pub const CALLS: u64 = 0x1_0000;
 }

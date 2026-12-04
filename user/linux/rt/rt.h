@@ -19,6 +19,10 @@ enum {
     NR_read = 0, NR_write = 1, NR_close = 3, NR_mmap = 9, NR_munmap = 11,
     NR_brk = 12, NR_getpid = 39, NR_uname = 63, NR_arch_prctl = 158,
     NR_clock_gettime = 228, NR_exit_group = 231, NR_openat = 257,
+    NR_pipe2 = 293, NR_dup3 = 292, NR_execve = 59, NR_wait4 = 61, NR_kill = 62,
+    NR_getppid = 110, NR_gettid = 186, NR_futex = 202, NR_rt_sigaction = 13,
+    NR_rt_sigprocmask = 14, NR_nanosleep = 35, NR_readlinkat = 267, NR_exit = 60,
+    NR_clone = 56, NR_fstat = 5, NR_getpid_ = 39, NR_sched_yield = 24,
 };
 static inline long sys6(long n, long a, long b, long c, long d, long e, long f)
 {
@@ -37,6 +41,10 @@ enum {
     NR_read = 63, NR_write = 64, NR_close = 57, NR_mmap = 222, NR_munmap = 215,
     NR_brk = 214, NR_getpid = 172, NR_uname = 160, NR_clock_gettime = 113,
     NR_exit_group = 94, NR_openat = 56,
+    NR_pipe2 = 59, NR_dup3 = 24, NR_execve = 221, NR_wait4 = 260, NR_kill = 129,
+    NR_getppid = 173, NR_gettid = 178, NR_futex = 98, NR_rt_sigaction = 134,
+    NR_rt_sigprocmask = 135, NR_nanosleep = 101, NR_readlinkat = 78, NR_exit = 93,
+    NR_clone = 220, NR_fstat = 80, NR_getpid_ = 172, NR_sched_yield = 124,
 };
 static inline long sys6(long n, long a, long b, long c, long d, long e, long f)
 {
@@ -82,6 +90,38 @@ struct timespec {
 struct utsname {
     char sysname[65], nodename[65], release[65], version[65], machine[65], domain[65];
 };
+
+#define O_CLOEXEC 02000000
+#define SIGCHLD 17
+#define WNOHANG 1
+#define ECHILD 10
+#define ENOENT 2
+#define EINTR 4
+#define EPIPE 32
+#define FUTEX_WAIT_PRIVATE 128
+#define FUTEX_WAKE_PRIVATE 129
+
+struct ksigaction {
+    void (*handler)(int);
+    unsigned long flags;
+    void (*restorer)(void);
+    unsigned long mask;
+};
+#define SA_RESTORER 0x04000000
+#define SIG_IGN_ ((void (*)(int))1)
+
+/* Processes, the Linux way, on both processors (ARM has no fork call). */
+long rt_fork(void);
+long rt_wait(long pid, int *status);
+long rt_dup2(int from, int to);
+long rt_sleep_ms(long ms);
+long rt_sigaction(int sig, void (*handler)(int));
+/* Start a thread running fn(arg) on `stack` (clone with CLONE_THREAD). */
+long rt_clone(unsigned long flags, void *stack, int *ptid, int *ctid, unsigned long tls,
+              int (*fn)(void *), void *arg);
+void rt_restore(void);
+int rt_starts(const char *s, const char *prefix);
+int rt_ends(const char *s, const char *suffix);
 
 /* The program's main, called by the runtime's start. */
 int main(int argc, char **argv);

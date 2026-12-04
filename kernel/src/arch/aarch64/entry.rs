@@ -362,6 +362,53 @@ impl Regs {
     pub fn jump(&mut self, pc: u64, sp: u64) {
         (self.pc, self.sp) = (pc, sp);
     }
+
+    /// The registers a Linux world reads and writes one by one (decision
+    /// 167), in this order: x0 to x30, sp, pc, pstate (its condition
+    /// flags count) and the thread pointer (TPIDR_EL0).
+    fn slot(&mut self, i: u64) -> Option<&mut u64> {
+        Some(match i {
+            0..=30 => &mut self.x[i as usize],
+            31 => &mut self.sp,
+            32 => &mut self.pc,
+            33 => &mut self.pstate,
+            34 => &mut self.tpidr,
+            _ => return None,
+        })
+    }
+
+    /// A thread waiting for the answer to Linux request `nr` is copied:
+    /// put the number back where the call left it (sending used that
+    /// register for its status on some processors).
+    pub fn keep_call_nr(&mut self, nr: u64) {
+        self.x[8] = nr;
+    }
+
+    /// Set the thread pointer, if it is a valid one.
+    pub fn set_tls_checked(&mut self, v: u64) -> bool {
+        self.set_reg(34, v)
+    }
+
+    /// Register `i` (see [`Regs::slot`]); 0 past the last.
+    pub fn reg(&self, i: u64) -> u64 {
+        let mut r = *self;
+        r.slot(i).map_or(0, |v| *v)
+    }
+
+    /// Set register `i`. The pc must be a user address; only the
+    /// condition flags of pstate are ever used.
+    pub fn set_reg(&mut self, i: u64, v: u64) -> bool {
+        if i == 32 && v >= USER_END {
+            return false;
+        }
+        match self.slot(i) {
+            Some(r) => {
+                *r = v;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// Copy a user-mode frame into `r`. Runs on the core the thread ran on, so

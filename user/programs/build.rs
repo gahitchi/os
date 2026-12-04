@@ -6,7 +6,7 @@ use std::{env, fs};
 /// programs built from `user/linux`, carried by the Linux world. A copy
 /// goes to `build/linux-tests/<arch>/`, so the same files can be run on a
 /// real Linux machine and their output compared (decision 166).
-const LINUX_TESTS: [&str; 3] = ["hello", "sandbox", "crash"];
+const LINUX_TESTS: [&str; 6] = ["hello", "sandbox", "crash", "procs", "threads", "signals"];
 
 fn linux_tests(dir: &str) {
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();

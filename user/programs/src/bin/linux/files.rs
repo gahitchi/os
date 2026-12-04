@@ -1,0 +1,760 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Descriptors, pipes and the files the Linux world shows (milestone 8b,
+//! step 2): `/bin` holds the Linux programs the world carries, `/proc`
+//! describes the running processes, and `/dev/null` is empty. Linux home
+//! (a folder in the person's documents) comes next.
+//!
+//! Each pipe also carries what went into it (decision 169): a process
+//! that reads from a pipe has read whatever the writers had read.
+
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+use crate::{Ans, Block, World, e};
+
+/// A Linux test program carried by the world.
+pub struct Test {
+    pub name: &'static str,
+    pub image: &'static [u8],
+}
+
+macro_rules! tests {
+    ($($name:literal),*) => {
+        [$(Test {
+            name: $name,
+            image: include_bytes!(concat!(env!("OUT_DIR"), "/linux-", $name)),
+        }),*]
+    };
+}
+
+/// The programs in `/bin`, in the order Alaya names them
+/// (`alaya_programs::linux::HELLO`...).
+pub const TESTS: [Test; 6] = tests!("hello", "sandbox", "crash", "procs", "threads", "signals");
+
+/// The program file named `name` in `/bin`.
+pub fn program(name: &str) -> Option<&'static [u8]> {
+    TESTS.iter().find(|t| t.name == name).map(|t| t.image)
+}
+
+/// The last part of a path.
+pub fn base_name(path: &str) -> String {
+    let s = path.rsplit('/').next().unwrap_or(path);
+    String::from(&s[..s.len().min(15)])
+}
+
+/// Bytes of a file.
+#[derive(Clone)]
+pub enum Bytes {
+    Static(&'static [u8]),
+    Owned(Vec<u8>),
+}
+
+impl Bytes {
+    fn get(&self) -> &[u8] {
+        match self {
+            Bytes::Static(b) => b,
+            Bytes::Owned(v) => v,
+        }
+    }
+}
+
+/// What a descriptor leads to.
+#[derive(Clone)]
+pub enum Node {
+    /// The screen: what is written is shown; reading finds nothing.
+    Tty,
+    Null,
+    PipeRead(u64),
+    PipeWrite(u64),
+    File {
+        bytes: Bytes,
+        path: String,
+    },
+}
+
+/// An open file, shared by the descriptors copied from one open (as
+/// Linux shares the position).
+pub struct Open {
+    pub node: Node,
+    refs: u32,
+    pub pos: u64,
+    pub nonblock: bool,
+}
+
+/// One descriptor of a process.
+#[derive(Clone, Copy)]
+pub struct Fd {
+    pub ofd: u64,
+    pub cloexec: bool,
+}
+
+impl Fd {
+    pub fn new(ofd: u64, cloexec: bool) -> Fd {
+        Fd { ofd, cloexec }
+    }
+}
+
+/// Bytes a pipe holds at most.
+const PIPE_SIZE: usize = 16 * 1024;
+
+pub struct Pipe {
+    buf: VecDeque<u8>,
+    readers: u32,
+    writers: u32,
+    sources: BTreeSet<String>,
+}
+
+#[derive(Default)]
+pub struct Files {
+    pub open: BTreeMap<u64, Open>,
+    pipes: BTreeMap<u64, Pipe>,
+    next: u64,
+}
+
+impl Files {
+    pub fn open_node(&mut self, node: Node, nonblock: bool) -> u64 {
+        self.next += 1;
+        match node {
+            Node::PipeRead(p) => self.pipes.get_mut(&p).unwrap().readers += 1,
+            Node::PipeWrite(p) => self.pipes.get_mut(&p).unwrap().writers += 1,
+            _ => {}
+        }
+        self.open.insert(
+            self.next,
+            Open {
+                node,
+                refs: 1,
+                pos: 0,
+                nonblock,
+            },
+        );
+        self.next
+    }
+
+    /// `n` more descriptors lead to open file `o`.
+    pub fn share(&mut self, o: u64, n: u32) {
+        if let Some(f) = self.open.get_mut(&o) {
+            f.refs += n;
+        }
+    }
+
+    /// One descriptor to open file `o` closed.
+    pub fn close(&mut self, o: u64) {
+        let Some(f) = self.open.get_mut(&o) else {
+            return;
+        };
+        f.refs -= 1;
+        if f.refs > 0 {
+            return;
+        }
+        let f = self.open.remove(&o).unwrap();
+        let (p, read) = match f.node {
+            Node::PipeRead(p) => (p, true),
+            Node::PipeWrite(p) => (p, false),
+            _ => return,
+        };
+        let pipe = self.pipes.get_mut(&p).unwrap();
+        if read {
+            pipe.readers -= 1;
+        } else {
+            pipe.writers -= 1;
+        }
+        if pipe.readers == 0 && pipe.writers == 0 {
+            self.pipes.remove(&p);
+        }
+    }
+
+    pub fn new_pipe(&mut self) -> u64 {
+        self.next += 1;
+        self.pipes.insert(
+            self.next,
+            Pipe {
+                buf: VecDeque::new(),
+                readers: 0,
+                writers: 0,
+                sources: BTreeSet::new(),
+            },
+        );
+        self.next
+    }
+}
+
+/// `O_*` flags (the same on both processors for these).
+const O_ACCMODE: u64 = 3;
+const O_CREAT: u64 = 0o100;
+pub const O_NONBLOCK: u64 = 0o4000;
+pub const O_CLOEXEC: u64 = 0o2000000;
+
+const S_IFCHR: u32 = 0o020000;
+const S_IFIFO: u32 = 0o010000;
+const S_IFREG: u32 = 0o100000;
+const S_IFDIR: u32 = 0o040000;
+
+impl World {
+    /// The open file behind descriptor `fd` of process `p`.
+    pub fn ofd(&self, p: usize, fd: u64) -> Option<u64> {
+        self.proc(p)
+            .fds
+            .get(fd as usize)
+            .copied()
+            .flatten()
+            .map(|f| f.ofd)
+    }
+
+    /// The lowest free descriptor of process `p` from `from`.
+    pub fn add_fd(&mut self, p: usize, from: u64, fd: Fd) -> i64 {
+        let fds = &mut self.proc_mut(p).fds;
+        let mut i = from as usize;
+        while i < fds.len() && fds[i].is_some() {
+            i += 1;
+        }
+        if i >= 1024 {
+            return -e::EMFILE;
+        }
+        if i >= fds.len() {
+            fds.resize(i + 1, None);
+        }
+        fds[i] = Some(fd);
+        i as i64
+    }
+
+    /// Put open file `o` at descriptor `to` of process `p`, closing what
+    /// was there.
+    pub fn set_fd(&mut self, p: usize, to: u64, fd: Fd) {
+        let fds = &mut self.proc_mut(p).fds;
+        let i = to as usize;
+        if i >= fds.len() {
+            fds.resize(i + 1, None);
+        }
+        let old = fds[i].replace(fd);
+        if let Some(old) = old {
+            self.files.close(old.ofd);
+        }
+    }
+
+    pub fn close_fd(&mut self, p: usize, fd: u64) -> i64 {
+        let fds = &mut self.proc_mut(p).fds;
+        match fds.get_mut(fd as usize).and_then(Option::take) {
+            Some(f) => {
+                self.files.close(f.ofd);
+                0
+            }
+            None => -e::EBADF,
+        }
+    }
+
+    /// A path as seen from process `p`: absolute, without `.` parts.
+    pub fn full_path(&self, p: usize, path: &str) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        let cwd = self.proc(p).cwd.clone();
+        let whole = if path.starts_with('/') {
+            String::from(path)
+        } else {
+            let mut s = cwd;
+            s.push('/');
+            s.push_str(path);
+            s
+        };
+        for part in whole.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                x => parts.push(x),
+            }
+        }
+        let mut s = String::new();
+        for x in parts {
+            s.push('/');
+            s.push_str(x);
+        }
+        if s.is_empty() {
+            s.push('/');
+        }
+        s
+    }
+
+    /// The process a `/proc/<x>` path names, seen from process `p`.
+    fn proc_named(&self, p: usize, x: &str) -> Option<usize> {
+        if x == "self" || x == "thread-self" {
+            return Some(p);
+        }
+        let pid = x.parse::<u64>().ok()?;
+        self.find_pid(pid)
+    }
+
+    /// What a full path leads to, seen from process `p`.
+    pub fn lookup(&self, p: usize, path: &str) -> Result<Node, i64> {
+        if path == "/dev/null" {
+            return Ok(Node::Null);
+        }
+        if path == "/dev/tty" {
+            return Ok(Node::Tty);
+        }
+        if let Some(name) = path.strip_prefix("/bin/") {
+            return match program(name) {
+                Some(b) => Ok(Node::File {
+                    bytes: Bytes::Static(b),
+                    path: String::from(path),
+                }),
+                None => Err(-e::ENOENT),
+            };
+        }
+        if let Some(rest) = path.strip_prefix("/proc/") {
+            let (who, what) = rest.split_once('/').ok_or(-e::ENOENT)?;
+            let q = self.proc_named(p, who).ok_or(-e::ENOENT)?;
+            let pr = self.proc(q);
+            let mut s = String::new();
+            match what {
+                "stat" => {
+                    let threads = self.tasks_of(q).len().max(1);
+                    let _ = writeln!(
+                        s,
+                        "{} ({}) R {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 0 0",
+                        pr.pid, pr.name, pr.ppid, pr.pid, pr.pid
+                    );
+                }
+                "status" => {
+                    let _ = write!(
+                        s,
+                        "Name:\t{}\nState:\tR (running)\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nThreads:\t{}\n",
+                        pr.name,
+                        pr.pid,
+                        pr.pid,
+                        pr.ppid,
+                        self.tasks_of(q).len().max(1)
+                    );
+                }
+                "cmdline" => {
+                    for a in &pr.argv {
+                        s.push_str(a);
+                        s.push('\0');
+                    }
+                }
+                "comm" => {
+                    let _ = writeln!(s, "{}", pr.name);
+                }
+                "exe" => return self.lookup(q, &pr.exe.clone()),
+                _ => return Err(-e::ENOENT),
+            }
+            return Ok(Node::File {
+                bytes: Bytes::Owned(s.into_bytes()),
+                path: String::from(path),
+            });
+        }
+        if matches!(path, "/" | "/bin" | "/proc" | "/dev" | "/home") {
+            return Err(-e::EACCES);
+        }
+        Err(-e::ENOENT)
+    }
+
+    pub fn openat(&mut self, p: usize, path: u64, flags: u64) -> i64 {
+        let Some(path) = self.cstr(p, path) else {
+            return -e::EFAULT;
+        };
+        if path.len() >= 4096 {
+            return -e::ENAMETOOLONG;
+        }
+        let full = self.full_path(p, &path);
+        let node = match self.lookup(p, &full) {
+            Ok(n) => n,
+            Err(x) if x == -e::ENOENT && flags & O_CREAT != 0 => return -e::EROFS,
+            Err(x) => return x,
+        };
+        if matches!(node, Node::File { .. }) && flags & O_ACCMODE != 0 {
+            return -e::EROFS;
+        }
+        let o = self.files.open_node(node, flags & O_NONBLOCK != 0);
+        let r = self.add_fd(p, 0, Fd::new(o, flags & O_CLOEXEC != 0));
+        if r < 0 {
+            self.files.close(o);
+        }
+        r
+    }
+
+    /// Read up to `len` bytes from `fd` into `buf`.
+    pub fn read(&mut self, p: usize, fd: u64, buf: u64, len: u64) -> Ans {
+        let Some(o) = self.ofd(p, fd) else {
+            return Ans::Now(-e::EBADF);
+        };
+        let len = len.min(1 << 20);
+        let Some(dst) = self.bytes(p, buf, len) else {
+            return Ans::Now(-e::EFAULT);
+        };
+        let f = self.files.open.get_mut(&o).unwrap();
+        match &f.node {
+            Node::Tty | Node::Null => Ans::Now(0),
+            Node::PipeWrite(_) => Ans::Now(-e::EBADF),
+            Node::File { bytes, path } => {
+                let b = bytes.get();
+                let at = (f.pos as usize).min(b.len());
+                let n = (b.len() - at).min(dst.len());
+                dst[..n].copy_from_slice(&b[at..at + n]);
+                f.pos += n as u64;
+                let path = path.clone();
+                if n > 0 && !path.starts_with("/proc/") {
+                    self.proc_mut(p).sources.insert(path);
+                }
+                Ans::Now(n as i64)
+            }
+            Node::PipeRead(id) => {
+                let nonblock = f.nonblock;
+                let pipe = self.files.pipes.get_mut(id).unwrap();
+                if dst.is_empty() {
+                    return Ans::Now(0);
+                }
+                if pipe.buf.is_empty() {
+                    return if pipe.writers == 0 {
+                        Ans::Now(0)
+                    } else if nonblock {
+                        Ans::Now(-e::EAGAIN)
+                    } else {
+                        Ans::Wait(Block::Retry)
+                    };
+                }
+                let n = pipe.buf.len().min(dst.len());
+                for (d, s) in dst.iter_mut().zip(pipe.buf.drain(..n)) {
+                    *d = s;
+                }
+                let got: Vec<String> = pipe.sources.iter().cloned().collect();
+                self.proc_mut(p).sources.extend(got);
+                Ans::Now(n as i64)
+            }
+        }
+    }
+
+    /// Write `len` bytes from `buf` to `fd`.
+    pub fn write(&mut self, p: usize, fd: u64, buf: u64, len: u64) -> Ans {
+        let Some(o) = self.ofd(p, fd) else {
+            return Ans::Now(-e::EBADF);
+        };
+        let len = len.min(1 << 20);
+        let Some(src) = self.bytes(p, buf, len) else {
+            return Ans::Now(-e::EFAULT);
+        };
+        let f = self.files.open.get(&o).unwrap();
+        match &f.node {
+            Node::Tty => {
+                self.printed(p, src);
+                Ans::Now(len as i64)
+            }
+            Node::Null => Ans::Now(len as i64),
+            Node::PipeRead(_) | Node::File { .. } => Ans::Now(-e::EBADF),
+            Node::PipeWrite(id) => {
+                let nonblock = f.nonblock;
+                let id = *id;
+                let pipe = self.files.pipes.get_mut(&id).unwrap();
+                if pipe.readers == 0 {
+                    self.post(p, crate::signals::SIGPIPE);
+                    return Ans::Now(-e::EPIPE);
+                }
+                if src.is_empty() {
+                    return Ans::Now(0);
+                }
+                let room = PIPE_SIZE - pipe.buf.len();
+                if room == 0 {
+                    return if nonblock {
+                        Ans::Now(-e::EAGAIN)
+                    } else {
+                        Ans::Wait(Block::Retry)
+                    };
+                }
+                let n = room.min(src.len());
+                pipe.buf.extend(&src[..n]);
+                let sources: Vec<String> = self.proc(p).sources.iter().cloned().collect();
+                self.files
+                    .pipes
+                    .get_mut(&id)
+                    .unwrap()
+                    .sources
+                    .extend(sources);
+                Ans::Now(n as i64)
+            }
+        }
+    }
+
+    /// readv and writev: one buffer after another; only the first may
+    /// wait.
+    pub fn vector(&mut self, p: usize, fd: u64, iov: u64, n: u64, write: bool) -> Ans {
+        let mut total = 0i64;
+        for k in 0..n.min(1024) {
+            let (Some(base), Some(len)) = (
+                self.get_u64(p, iov + 16 * k),
+                self.get_u64(p, iov + 16 * k + 8),
+            ) else {
+                return Ans::Now(if total > 0 { total } else { -e::EFAULT });
+            };
+            if len == 0 {
+                continue;
+            }
+            let r = if write {
+                self.write(p, fd, base, len)
+            } else {
+                self.read(p, fd, base, len)
+            };
+            match r {
+                Ans::Now(x) if x < 0 => return Ans::Now(if total > 0 { total } else { x }),
+                Ans::Now(x) => {
+                    total += x;
+                    if (x as u64) < len {
+                        break;
+                    }
+                }
+                Ans::Wait(b) if total == 0 => return Ans::Wait(b),
+                _ => break,
+            }
+        }
+        Ans::Now(total)
+    }
+
+    pub fn pipe(&mut self, p: usize, fds: u64, flags: u64) -> i64 {
+        if self.bytes(p, fds, 8).is_none() {
+            return -e::EFAULT;
+        }
+        let id = self.files.new_pipe();
+        let nb = flags & O_NONBLOCK != 0;
+        let ce = flags & O_CLOEXEC != 0;
+        let r = self.files.open_node(Node::PipeRead(id), nb);
+        let w = self.files.open_node(Node::PipeWrite(id), nb);
+        let a = self.add_fd(p, 0, Fd::new(r, ce));
+        let b = if a >= 0 {
+            self.add_fd(p, 0, Fd::new(w, ce))
+        } else {
+            a
+        };
+        if b < 0 {
+            if a >= 0 {
+                self.close_fd(p, a as u64);
+            } else {
+                self.files.close(r);
+            }
+            self.files.close(w);
+            return b;
+        }
+        let mut v = [0u8; 8];
+        v[..4].copy_from_slice(&(a as u32).to_le_bytes());
+        v[4..].copy_from_slice(&(b as u32).to_le_bytes());
+        self.put(p, fds, &v);
+        0
+    }
+
+    /// dup, dup2, dup3 and fcntl's F_DUPFD: `to` is the wanted number
+    /// (exact when `exact`).
+    pub fn dup(&mut self, p: usize, fd: u64, to: u64, exact: bool, cloexec: bool) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        if exact {
+            if to >= 1024 {
+                return -e::EBADF;
+            }
+            if to == fd {
+                return to as i64;
+            }
+            self.files.share(o, 1);
+            self.set_fd(p, to, Fd::new(o, cloexec));
+            return to as i64;
+        }
+        self.files.share(o, 1);
+        let r = self.add_fd(p, to, Fd::new(o, cloexec));
+        if r < 0 {
+            self.files.close(o);
+        }
+        r
+    }
+
+    pub fn fcntl(&mut self, p: usize, fd: u64, cmd: u64, arg: u64) -> i64 {
+        const F_DUPFD: u64 = 0;
+        const F_GETFD: u64 = 1;
+        const F_SETFD: u64 = 2;
+        const F_GETFL: u64 = 3;
+        const F_SETFL: u64 = 4;
+        const F_DUPFD_CLOEXEC: u64 = 1030;
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        match cmd {
+            F_DUPFD => self.dup(p, fd, arg, false, false),
+            F_DUPFD_CLOEXEC => self.dup(p, fd, arg, false, true),
+            F_GETFD => i64::from(self.proc(p).fds[fd as usize].unwrap().cloexec),
+            F_SETFD => {
+                self.proc_mut(p).fds[fd as usize].as_mut().unwrap().cloexec = arg & 1 != 0;
+                0
+            }
+            F_GETFL => {
+                let f = &self.files.open[&o];
+                let mode = match f.node {
+                    Node::PipeWrite(_) => 1,
+                    Node::Tty => 2,
+                    _ => 0,
+                };
+                mode | if f.nonblock { O_NONBLOCK as i64 } else { 0 }
+            }
+            F_SETFL => {
+                self.files.open.get_mut(&o).unwrap().nonblock = arg & O_NONBLOCK != 0;
+                0
+            }
+            _ => -e::EINVAL,
+        }
+    }
+
+    pub fn lseek(&mut self, p: usize, fd: u64, off: i64, whence: u64) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        let f = self.files.open.get_mut(&o).unwrap();
+        let Node::File { bytes, .. } = &f.node else {
+            return -e::ESPIPE;
+        };
+        let base = match whence {
+            0 => 0,
+            1 => f.pos as i64,
+            2 => bytes.get().len() as i64,
+            _ => return -e::EINVAL,
+        };
+        let new = base.saturating_add(off);
+        if new < 0 {
+            return -e::EINVAL;
+        }
+        f.pos = new as u64;
+        new
+    }
+
+    /// `struct stat` for a node, written at `buf`.
+    fn stat_node(&self, p: usize, node: &Node, buf: u64) -> i64 {
+        let (size, o_mode, o_size, o_blksize) = crate::calls::STAT;
+        let (mode, len, links) = match node {
+            Node::Tty => (S_IFCHR | 0o620, 0, 1),
+            Node::Null => (S_IFCHR | 0o666, 0, 1),
+            Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
+            Node::File { bytes, path } => (
+                S_IFREG
+                    | if path.starts_with("/bin/") {
+                        0o755
+                    } else {
+                        0o444
+                    },
+                bytes.get().len() as u64,
+                1,
+            ),
+        };
+        let mut st = alloc::vec![0u8; size];
+        st[o_mode..o_mode + 4].copy_from_slice(&mode.to_le_bytes());
+        st[o_size..o_size + 8].copy_from_slice(&len.to_le_bytes());
+        st[o_blksize..o_blksize + 4].copy_from_slice(&4096u32.to_le_bytes());
+        let (o_nlink, _) = crate::calls::STAT_NLINK;
+        st[o_nlink..o_nlink + 4].copy_from_slice(&(links as u32).to_le_bytes());
+        if self.put(p, buf, &st) { 0 } else { -e::EFAULT }
+    }
+
+    pub fn fstat(&self, p: usize, fd: u64, buf: u64) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        self.stat_node(p, &self.files.open[&o].node, buf)
+    }
+
+    pub fn stat_path(&self, p: usize, dirfd: u64, path: u64, buf: u64, flags: u64) -> i64 {
+        const AT_EMPTY_PATH: u64 = 0x1000;
+        let Some(path) = self.cstr(p, path) else {
+            return -e::EFAULT;
+        };
+        if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+            return self.fstat(p, dirfd, buf);
+        }
+        let full = self.full_path(p, &path);
+        if matches!(full.as_str(), "/" | "/bin" | "/proc" | "/dev" | "/home") {
+            let mut st = alloc::vec![0u8; crate::calls::STAT.0];
+            let o = crate::calls::STAT.1;
+            st[o..o + 4].copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());
+            return if self.put(p, buf, &st) { 0 } else { -e::EFAULT };
+        }
+        match self.lookup(p, &full) {
+            Ok(n) => self.stat_node(p, &n, buf),
+            Err(x) => x,
+        }
+    }
+
+    pub fn access(&self, p: usize, path: u64) -> i64 {
+        let Some(path) = self.cstr(p, path) else {
+            return -e::EFAULT;
+        };
+        let full = self.full_path(p, &path);
+        match self.lookup(p, &full) {
+            Ok(_) => 0,
+            Err(x) if x == -e::EACCES => 0,
+            Err(x) => x,
+        }
+    }
+
+    pub fn readlink(&self, p: usize, path: u64, buf: u64, len: u64) -> i64 {
+        let Some(path) = self.cstr(p, path) else {
+            return -e::EFAULT;
+        };
+        let full = self.full_path(p, &path);
+        let target = full
+            .strip_prefix("/proc/")
+            .and_then(|r| r.strip_suffix("/exe"))
+            .and_then(|who| self.proc_named(p, who))
+            .map(|q| self.proc(q).exe.clone());
+        let Some(t) = target else {
+            return if self.lookup(p, &full).is_ok() {
+                -e::EINVAL
+            } else {
+                -e::ENOENT
+            };
+        };
+        let n = t.len().min(len as usize);
+        if self.put(p, buf, &t.as_bytes()[..n]) {
+            n as i64
+        } else {
+            -e::EFAULT
+        }
+    }
+
+    pub fn getcwd(&self, p: usize, buf: u64, len: u64) -> i64 {
+        let cwd = self.proc(p).cwd.clone();
+        if cwd.len() as u64 + 1 > len {
+            return -e::ERANGE;
+        }
+        if self.put(p, buf, cwd.as_bytes()) && self.put(p, buf + cwd.len() as u64, &[0]) {
+            cwd.len() as i64 + 1
+        } else {
+            -e::EFAULT
+        }
+    }
+
+    pub fn chdir(&mut self, p: usize, path: u64) -> i64 {
+        let Some(path) = self.cstr(p, path) else {
+            return -e::EFAULT;
+        };
+        let full = self.full_path(p, &path);
+        if !matches!(full.as_str(), "/" | "/bin" | "/proc" | "/dev" | "/home") {
+            return -e::ENOENT;
+        }
+        self.proc_mut(p).cwd = full;
+        0
+    }
+
+    /// Descriptors marked close-on-exec close (execve).
+    pub fn close_on_exec(&mut self, p: usize) {
+        let n = self.proc(p).fds.len();
+        for fd in 0..n {
+            if self.proc(p).fds[fd].is_some_and(|f| f.cloexec) {
+                self.close_fd(p, fd as u64);
+            }
+        }
+    }
+
+    /// A copy of process `p`'s descriptors (fork).
+    pub fn copy_fds(&mut self, p: usize) -> Vec<Option<Fd>> {
+        let fds = self.proc(p).fds.clone();
+        for f in fds.iter().flatten() {
+            self.files.share(f.ofd, 1);
+        }
+        fds
+    }
+}

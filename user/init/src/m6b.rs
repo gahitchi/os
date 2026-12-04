@@ -13,6 +13,7 @@ use core::sync::atomic::Ordering::SeqCst;
 use alaya_crypto::Sha256;
 use alaya_programs::desktop::{self as dk, parts, role, stage};
 use alaya_programs::files::{self as fs, APPS, DOCS, st};
+use alaya_programs::linux as lx;
 use alaya_programs::load;
 use alaya_programs::seat::ev;
 use alaya_sys::abi::{BootInfo, FAULT_LABEL, map};
@@ -369,7 +370,12 @@ impl<'a> Session<'a> {
                 .handle;
             let k = &mut self.s.k;
             let mut a = App {
-                ut: carve(k, big, 24, "16 MiB for an app"),
+                // The Linux world holds whole Linux processes: 64 MiB.
+                ut: if r == role::LINUX {
+                    carve(k, big, 26, "64 MiB for the Linux world")
+                } else {
+                    carve(k, big, 24, "16 MiB for an app")
+                },
                 ..App::default()
             };
             a.slots = k.next;
@@ -456,13 +462,14 @@ impl<'a> Session<'a> {
         };
         // The Linux world also gets its endpoint and a scheduling context
         // for each Linux program it may run at once (milestone 8b).
-        let mut given = [a.desktop, a.ntfn, program::NOTHING, 0, 0, 0, 0, 0];
+        let mut given = [0; 4 + lx::SCS as usize];
+        given[..3].copy_from_slice(&[a.desktop, a.ntfn, program::NOTHING]);
         let mut n_given = 3;
         if r == role::LINUX {
             let (ep, scs) = crate::m8f::world_handles(&mut self.s.k);
             given[3] = ep;
-            given[4..8].copy_from_slice(&scs);
-            n_given = 8;
+            given[4..].copy_from_slice(&scs);
+            n_given = given.len();
         }
         given[2] = if files { a.store } else { program::NOTHING };
         if let Some(x) = &ready {
@@ -481,8 +488,8 @@ impl<'a> Session<'a> {
                 name,
                 image,
                 untyped: a.ut,
-                table_bits: 10,
-                own_bits: 23,
+                table_bits: if r == role::LINUX { 13 } else { 10 },
+                own_bits: if r == role::LINUX { 25 } else { 23 },
                 priority: APP_PRIORITY,
                 sc: app_sc,
                 clock_sc: clock,

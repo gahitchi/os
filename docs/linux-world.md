@@ -1,6 +1,6 @@
 # The Linux world
 
-Milestone 8b, step 1 (decisions 66, 92 and 163 to 166).
+Milestone 8b, steps 1 and 2 (decisions 66, 92 and 163 to 169).
 
 Most programs people use today are made for Linux, Claude Code among them.
 Alaya runs them **unchanged** in the Linux world: a program inside Alaya
@@ -31,17 +31,98 @@ is not on Linux.
 
 ## What it answers today
 
-`read` (standard input is empty), `write` and `writev` (to the screen),
-`openat` (no files yet: "no such file"), `close`, `brk`, `mmap` (anonymous
-memory), `munmap`, `mprotect`, `ioctl` ("not a terminal"), `getpid`,
-`gettid`, `getuid` and friends, `uname` ("Linux"), `arch_prctl` (the thread
-pointer on a PC; ARM programs set theirs themselves), `set_tid_address`,
-`clock_gettime`, `rt_sigaction`, `rt_sigprocmask`, `exit` and `exit_group`.
+- **Memory**: `brk`, `mmap` (anonymous), `munmap`, `mprotect`, `madvise`.
+- **Processes** (step 2): `fork`, `vfork` and `clone` make a copy of the
+  process with its memory copied (never shared, also for `vfork` and
+  `CLONE_VM`; decision 167); `execve` runs another program in the same
+  process, closing close-on-exec descriptors and resetting handlers;
+  `wait4`, `exit`, `exit_group`, `getpid`, `getppid`, `gettid`, and the
+  process-group calls (each process is its own group for now).
+- **Threads**: `clone` with `CLONE_THREAD` starts a thread in the same
+  memory, with its own stack and thread pointer, `CLONE_PARENT_SETTID`,
+  `CLONE_CHILD_SETTID` and `CLONE_CHILD_CLEARTID` (the tid is cleared and
+  a futex waiter woken when the thread ends, as C libraries expect);
+  `futex` wait (with a timeout) and wake; `set_tid_address`,
+  `set_robust_list`, `arch_prctl` (the thread pointer on a PC).
+- **Files and descriptors**: `read`, `write`, `readv`, `writev`, `open`,
+  `openat`, `close`, `lseek`, `fstat`, `newfstatat`, `access`,
+  `faccessat`, `pipe`, `pipe2`, `dup`, `dup2`, `dup3`, `fcntl`,
+  `readlink`, `readlinkat`, `getcwd`, `chdir`, `ioctl` ("not a
+  terminal"). Standard input, output and error are the screen.
+- **Time**: `clock_gettime`, `nanosleep`, `clock_nanosleep`,
+  `sched_yield`; `getrandom`; `uname` ("Linux").
+- **Signals**: `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `kill`,
+  `tkill`, `tgkill`, `sigaltstack`.
+
 Anything else gets Linux's own "not implemented" and is counted, so the
 missing pieces show up by name.
 
 What a program prints appears line by line in Alaya's log as
-`linux: <program>> <text>`.
+`linux: <program>> <text>`, under the name of the program Alaya started,
+whichever of its processes printed it.
+
+## The files a Linux program sees
+
+- `/bin`: the Linux programs the world carries (the test programs for
+  now). A program's starting folder is `/bin`.
+- `/proc/self` and `/proc/<pid>`: `stat`, `status`, `cmdline`, `comm` and
+  `exe` (a link to its program file), as Linux writes them.
+- `/dev/null` and `/dev/tty`.
+
+Linux home, a folder in the person's documents with history and undo,
+comes next.
+
+## Processes
+
+Each process has its own address space, made from its own 2 MiB piece of
+the world's memory; when it ends, one revoke takes everything back and the
+piece is used again. Every page is also mapped in a window of the world's
+own, so the world copies memory for `fork` and reads a program's pointers
+directly. Up to eight processes and twelve threads run at once.
+
+A request that has to wait (reading an empty pipe, `wait4`, a futex, a
+sleep) keeps its reply object and the world goes on answering others;
+whenever something changes, waiting requests are asked again. A clock
+wakes the world every 10 ms for sleeps and timeouts.
+
+**Helpers end with their program** (decision 168). Every process belongs
+to the run Alaya started. A helper whose parent ends goes to the run's
+first program, and when the first program ends, every helper still
+running ends with it (the log says which). Nothing hidden keeps running.
+
+**What a program read travels with what it passes on** (decision 169).
+Each process keeps the list of files it read. A pipe carries the lists of
+whoever wrote into it to whoever reads from it, and `fork` passes the list
+on. When a process ends, the log says what it read:
+
+```
+linux: procs (process 104) read: /bin/hello
+```
+
+(In the test, a child read `hello`'s program file and passed its first
+bytes through a pipe; its parent never opened the file itself.) This is
+how the Linux world feeds living validity per process.
+
+## Signals (decision 167)
+
+A handler runs when its thread next gets an answer: the world keeps the
+thread's registers, FPU and vector state included, in a spare thread
+object, points the thread at the handler with Linux's arguments and return
+address (`SA_RESTORER`), and on `rt_sigreturn` puts the kept registers
+back. They never sit on the program's own stack, so a program cannot forge
+them (sigreturn-oriented programming does not work in Alaya). A thread
+that waits is interrupted with `EINTR` (unless what it waited for is
+already there); blocked signals wait; `SIGCHLD` tells a parent its child
+ended; signals whose default ends a process end it at once, even one that
+never asks for anything. A program that never makes a request gets its
+handler at its next one.
+
+The kernel's part (decision 167) is one tool to copy a thread's whole
+state into another (`THREAD_LINUX` `CLONE`, also used by `fork` and
+threads, with the child's answer set to 0 and, for threads, its own stack
+and thread pointer), and one to read and write registers (`REGS`,
+`SET_REGS`). Both only work on a thread that is stopped or waiting for the
+answer to a Linux request, and never on one running on a core.
 
 ## The flight recorder (decision 165)
 
@@ -72,10 +153,24 @@ The test programs:
 - `sandbox`: six calls Linux does not have, a bad pointer and an unknown
   descriptor; all get Linux's own answers.
 - `crash`: prints, asks for memory, then touches memory it never asked for.
+- `procs`: `fork` and `wait4` with exit codes, a pipe from a child, a
+  child that runs `./hello` with its output through a pipe (`dup3`,
+  `execve`), a child that reads a file and passes it on, `/proc/self/stat`
+  and `/proc/self/exe`, a missing program, no children left, and a helper
+  left behind (it closes its output, so on Linux it does not hold up the
+  check).
+- `threads`: three threads count to 6000 under a futex lock; the program
+  waits for each through its cleared child tid.
+- `signals`: a handler that gives every register back, a blocked signal
+  that waits, `SIGCHLD`, `SIGTERM` on a waiting child, `SIGKILL` on a busy
+  one, `EINTR` for a waiting read, and an ignored `SIGPIPE`.
+
+The check runs them from their own folder, as Alaya runs them from `/bin`,
+because `procs` starts `./hello`.
 
 ## Next
 
-Processes (fork, execve, threads, futex, signals, pipes), a real C library
-(musl), files in Linux home (a folder in your documents, with history and
-undo), pseudo-terminals in the terminal, a simple network, and then Claude
-Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
+A real C library (musl, built from source on GitHub's machines) and then
+dynamic linking, files in Linux home (a folder in your documents, with
+history and undo), pseudo-terminals in the terminal, a simple network, and
+then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).

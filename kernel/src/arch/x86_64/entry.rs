@@ -284,6 +284,67 @@ impl Regs {
     pub fn jump(&mut self, pc: u64, sp: u64) {
         (self.rip, self.rsp) = (pc, sp);
     }
+
+    /// The registers a Linux world reads and writes one by one (decision
+    /// 167), in this order: rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, r8 to
+    /// r15, rip, rflags, and the thread pointer (FS base).
+    fn slot(&mut self, i: u64) -> Option<&mut u64> {
+        Some(match i {
+            0 => &mut self.rax,
+            1 => &mut self.rbx,
+            2 => &mut self.rcx,
+            3 => &mut self.rdx,
+            4 => &mut self.rsi,
+            5 => &mut self.rdi,
+            6 => &mut self.rbp,
+            7 => &mut self.rsp,
+            8 => &mut self.r8,
+            9 => &mut self.r9,
+            10 => &mut self.r10,
+            11 => &mut self.r11,
+            12 => &mut self.r12,
+            13 => &mut self.r13,
+            14 => &mut self.r14,
+            15 => &mut self.r15,
+            16 => &mut self.rip,
+            17 => &mut self.rflags,
+            18 => &mut self.fs_base,
+            _ => return None,
+        })
+    }
+
+    /// A thread waiting for the answer to Linux request `nr` is copied:
+    /// put the number back where the call left it (sending used that
+    /// register for its status on some processors).
+    pub fn keep_call_nr(&mut self, nr: u64) {
+        let _ = nr;
+    }
+
+    /// Set the thread pointer, if it is a valid one.
+    pub fn set_tls_checked(&mut self, v: u64) -> bool {
+        self.set_reg(18, v)
+    }
+
+    /// Register `i` (see [`Regs::slot`]); 0 past the last.
+    pub fn reg(&self, i: u64) -> u64 {
+        let mut r = *self;
+        r.slot(i).map_or(0, |v| *v)
+    }
+
+    /// Set register `i`. The pc and the thread pointer must be user
+    /// addresses (a non-canonical FS base would fault in the kernel).
+    pub fn set_reg(&mut self, i: u64, v: u64) -> bool {
+        if (i == 16 || i == 18) && v >= USER_END {
+            return false;
+        }
+        match self.slot(i) {
+            Some(r) => {
+                *r = v;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// Copy a user-mode frame into `r`.
