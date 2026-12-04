@@ -25,6 +25,13 @@ fn linux_tests(dir: &str) {
         let elf = out.join(format!("linux-{name}"));
         let status = Command::new(&cc)
             .arg(format!("--target={arch}-linux-gnu"))
+            // No C library to call for atomics: on ARM, use the
+            // instructions themselves (some clang versions call helpers).
+            .args(if arch == "aarch64" {
+                &["-mno-outline-atomics"][..]
+            } else {
+                &[][..]
+            })
             .args([
                 "-ffreestanding",
                 "-nostdlib",
