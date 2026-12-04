@@ -786,7 +786,15 @@ pub(crate) fn run<'a>(
     );
     let (w, h) = (load(&sp.width), load(&sp.height));
     let px = screen_pixels(w, h);
-    let strip = |px: &[u32]| px[(4 * w + w / 2) as usize];
+    // The middle of the main screen's strip. With several screens side by
+    // side, the middle of the whole picture is the seam between two of
+    // them (a viewer window can turn on every output of the card).
+    let (mx, mw) = if load(&sp.screens) > 0 {
+        (load(&sp.rects[0][0]), load(&sp.rects[0][2]))
+    } else {
+        (0, w)
+    };
+    let strip = |px: &[u32]| px[(4 * w + mx + mw / 2) as usize];
     assert!(strip(px) == BAR, "the top strip is {:06x}", strip(px));
     let mut x = Session {
         s,

@@ -116,6 +116,22 @@ impl Seat<'_> {
         }
     }
 
+    /// The main screen's size in pixels (the whole picture when the
+    /// driver lists no screens).
+    pub(crate) fn main_size(&self) -> (u64, u64) {
+        match self.dev.iter().flatten().find(|d| d.image == "gpu") {
+            Some(d) => {
+                let page = screen_page(d);
+                if load(&page.screens) > 0 {
+                    (load(&page.rects[0][2]), load(&page.rects[0][3]))
+                } else {
+                    (load(&page.width), load(&page.height))
+                }
+            }
+            None => (0, 0),
+        }
+    }
+
     /// Lock the device at `bdf` to its own memory and get it ready for a
     /// driver (not started yet).
     fn bind(&mut self, n: usize, bdf: u16, image: &'static str) {
