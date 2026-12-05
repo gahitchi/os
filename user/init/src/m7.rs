@@ -155,6 +155,10 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         me.newest(act::SETTINGS).is_some_and(|a| a.1),
         "the setting's action is not marked undone"
     );
+    // After the undo, the file browser was once in front on a slow test
+    // machine (CI, plain emulation), so Enter opened a file there. The
+    // check is about Settings, so bring it to the front again first.
+    ask(ep, dk::RAISE, &[set]);
     assert!(
         x.keys("{enter}", || look() == 1, SLOW),
         "Settings did not change the look again"
