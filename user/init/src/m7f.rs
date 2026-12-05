@@ -18,6 +18,26 @@ const TITLE_BAR: u64 = 32;
 pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     let ep = x.ep;
 
+    // These checks plug a pretend screen into the card's second output and
+    // expect QEMU's card as the tests set it up: one 1280 by 800 screen.
+    // A viewer window can turn on every output itself (and choose its own
+    // size); then there is no free output to plug into, so say so and
+    // skip, as the keyboard check does when nobody types.
+    let (n0, _) = x.s.screens();
+    let main = x.s.main_size();
+    if n0 != 1 || main != (MAIN_W, 800) {
+        crate::say!(
+            "screens: {n0} screen(s) already on, the main one {} by {} (a viewer window chose them); the plug tests need one 1280 by 800 screen: skipped",
+            main.0,
+            main.1
+        );
+        pass(
+            "a second screen plugged in and out while apps run (not on this run: the viewer chose the screens)",
+        );
+        pass("each screen its own scale (not on this run: the viewer chose the screens)");
+        return;
+    }
+
     // ---- 103. Plug a second screen in and out while apps run.
     let editor = x.window_of(role::EDITOR).expect("the editor's window");
     ask(ep, dk::RAISE, &[editor]);
@@ -25,12 +45,16 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         let r = ask(ep, dk::WINDOW, &[editor]);
         (r[1], r[2], r[3], r[4], r[5])
     };
-    let (n0, layout) = x.s.screens();
-    assert!(n0 == 1, "{n0} screens before the test");
+    let (_, layout) = x.s.screens();
     assert!(x.s.plug(0b10, 1024, 768), "no screen card to plug into");
     assert!(
         sleep_until(SLOW, || x.s.screens() == (2, layout + 1)),
         "the second screen did not come"
+    );
+    // (The desktop learns of it a moment later.)
+    assert!(
+        sleep_until(SLOW, || ask(ep, dk::SCREENS, &[])[1] == 2),
+        "the desktop did not see the second screen"
     );
     // Alaya key + Shift + right: the window goes to the next screen.
     assert!(
@@ -72,7 +96,9 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     );
     // Leave one screen for the checks after this one.
     assert!(x.s.plug(0, 0, 0));
-    assert!(sleep_until(SLOW, || frame().0 < MAIN_W && x.s.screens().0 == 1));
+    assert!(sleep_until(SLOW, || {
+        frame().0 < MAIN_W && x.s.screens().0 == 1 && ask(ep, dk::SCREENS, &[])[1] == 1
+    }));
     pass(
         "plug and unplug a screen while apps run: no window lost, and each goes back to its screen",
     );
@@ -85,6 +111,7 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         sleep_until(SLOW, || x.s.screens() == (2, layout + 1)),
         "the second screen did not come back"
     );
+    assert!(sleep_until(SLOW, || ask(ep, dk::SCREENS, &[])[1] == 2));
     if x.window_of(role::SETTINGS).is_none() {
         x.start_app(role::SETTINGS);
         assert!(sleep_until(SLOW, || x.window_of(role::SETTINGS).is_some()));
@@ -142,8 +169,14 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     // Settings back to Alaya's pick there (175%, 200%, pick), and the
     // second screen out.
     ask(ep, dk::RAISE, &[settings]);
-    assert!(x.keys("sss", || true, SLOW));
-    assert!(sleep_until(SLOW, || at(settings).2 <= 640));
+    // (Wait until Settings has taken the last S: on a slow machine it
+    // can still be on its way when the next check types. Only Alaya's
+    // pick brings it back to its size at 100%.)
+    assert!(
+        x.keys("sss", || at(settings).2 <= 640, SLOW),
+        "Settings did not go back to Alaya's pick: {:?}",
+        at(settings)
+    );
     assert!(x.s.plug(0, 0, 0));
     assert!(sleep_until(SLOW, || at(settings).0 < MAIN_W && x.s.screens().0 == 1));
     pass("each screen its own scale: a window keeps its size in points across screens");

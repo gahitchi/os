@@ -299,9 +299,16 @@ impl<'a> Session<'a> {
         sleep_until(5000, done)
     }
 
+    /// The size the pointer's absolute position is scaled to: the main
+    /// screen, as the desktop does (the whole picture when the driver
+    /// lists no screens).
     fn size(&self) -> (u64, u64) {
         let sp = screen_page(&self.s.dev[self.gpu].unwrap());
-        (load(&sp.width), load(&sp.height))
+        if load(&sp.screens) > 0 {
+            (load(&sp.rects[0][2]), load(&sp.rects[0][3]))
+        } else {
+            (load(&sp.width), load(&sp.height))
+        }
     }
 
     /// Start the apps the desktop asked for meanwhile (the dock, an undo
@@ -438,14 +445,26 @@ impl<'a> Session<'a> {
             role::HOSTILE => "hostile",
             role::TERMINAL => "terminal",
             role::GAME => "glowroot",
+            role::LINUX => "linux",
             _ if ready.is_some() => "installed",
             _ => "settings",
         };
         let image = match &ready {
             Some(x) => x.program(),
+            None if r == role::LINUX => module(info, "linux"),
             None => module(info, "apps"),
         };
-        let store = if files { a.store } else { program::NOTHING };
+        // The Linux world also gets its endpoint and a scheduling context
+        // for each Linux program it may run at once (milestone 8b).
+        let mut given = [a.desktop, a.ntfn, program::NOTHING, 0, 0, 0, 0, 0];
+        let mut n_given = 3;
+        if r == role::LINUX {
+            let (ep, scs) = crate::m8f::world_handles(&mut self.s.k);
+            given[3] = ep;
+            given[4..8].copy_from_slice(&scs);
+            n_given = 8;
+        }
+        given[2] = if files { a.store } else { program::NOTHING };
         if let Some(x) = &ready {
             let n = x.name.iter().position(|&c| c == 0).unwrap_or(32);
             say!(
@@ -468,7 +487,7 @@ impl<'a> Session<'a> {
                 sc: app_sc,
                 clock_sc: clock,
                 fault: a.fault,
-                given: &[a.desktop, a.ntfn, store],
+                given: &given[..n_given],
                 shared: shared.as_slice(),
                 args: &args,
                 clock_hz: info.clock_hz,
@@ -774,7 +793,15 @@ pub(crate) fn run<'a>(
     );
     let (w, h) = (load(&sp.width), load(&sp.height));
     let px = screen_pixels(w, h);
-    let strip = |px: &[u32]| px[(4 * w + w / 2) as usize];
+    // The middle of the main screen's strip. With several screens side by
+    // side, the middle of the whole picture is the seam between two of
+    // them (a viewer window can turn on every output of the card).
+    let (mx, mw) = if load(&sp.screens) > 0 {
+        (load(&sp.rects[0][0]), load(&sp.rects[0][2]))
+    } else {
+        (0, w)
+    };
+    let strip = |px: &[u32]| px[(4 * w + mx + mw / 2) as usize];
     assert!(strip(px) == BAR, "the top strip is {:06x}", strip(px));
     let mut x = Session {
         s,
@@ -1087,6 +1114,7 @@ pub(crate) fn run<'a>(
     crate::m8c::run(&mut x, pass);
     crate::m8d::run(&mut x, pass);
     crate::m8e::run(&mut x, pass);
+    crate::m8f::run(&mut x, pass);
     x
 }
 
