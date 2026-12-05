@@ -31,11 +31,16 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 6] = tests!("hello", "sandbox", "crash", "procs", "threads", "signals");
+pub const TESTS: [Test; 7] = tests!(
+    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc"
+);
 
 /// The program file named `name` in `/bin`.
 pub fn program(name: &str) -> Option<&'static [u8]> {
-    TESTS.iter().find(|t| t.name == name).map(|t| t.image)
+    TESTS
+        .iter()
+        .find(|t| t.name == name && !t.image.is_empty())
+        .map(|t| t.image)
 }
 
 /// The last part of a path.
