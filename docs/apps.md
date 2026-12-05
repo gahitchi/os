@@ -131,3 +131,4 @@ How they run: [linux-world.md](linux-world.md).
 - 131: what a child read travels through a pipe to its parent (decision 169), and a helper left running ends with the program that started it (decision 168).
 - 132: three threads of one Linux program (`threads`) share its memory and count together under a futex lock; it waits for each through its cleared child tid.
 - 133: Linux signals (`signals`): a handler that gives every register back, a blocked signal that waits, a parent told of its child's end, signals that end a waiting and a busy child, a waiting read interrupted, an ignored SIGPIPE.
+- 134: a Linux program built on a real C library, musl 1.2.6 built from source (`libc`), runs: formatted printing with numbers, number parsing, 300 memory blocks and a large one, sorting, strings, reading a file, three POSIX threads under a mutex, the clock and exit handlers. It too prints exactly what it prints on real Linux.
