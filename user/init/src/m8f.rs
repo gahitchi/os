@@ -146,4 +146,14 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     pass(
         "Linux signals: handlers that give every register back, blocked signals, a parent told of its child, signals that end programs and interrupt a wait",
     );
+
+    // ---- 134. A program built on a real C library (musl).
+    let (code, printed, requests, unknown) = run_linux(lx::LIBC);
+    say!("libc: exit {code}, {printed} bytes, {requests} requests, {unknown} unknown");
+    assert!(code == 0, "libc ended with {code}");
+    assert!(unknown == 0, "libc asked for {unknown} unknown things");
+    assert!(printed > 500, "libc printed only {printed} bytes");
+    pass(
+        "a Linux program built on a real C library (musl) runs: formatted printing, memory, sorting, files, threads, the clock and exit handlers",
+    );
 }

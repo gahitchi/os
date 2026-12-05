@@ -401,6 +401,22 @@ impl World {
         Ok(())
     }
 
+    /// Change what process `p` may do with its page at `addr`, if it has
+    /// one there (mprotect). The page keeps its contents.
+    fn protect_page(&mut self, p: usize, addr: u64, flags: u64) -> Result<(), Error> {
+        let space = self.proc(p).space;
+        let Some(pg) = self.proc_mut(p).pages.get_mut(&addr) else {
+            return Ok(());
+        };
+        if pg.flags == flags {
+            return Ok(());
+        }
+        pg.flags = flags;
+        let there = pg.there;
+        alaya_sys::page_unmap(there)?;
+        alaya_sys::page_map(there, space, addr, flags)
+    }
+
     fn unmap_page(&mut self, p: usize, addr: u64) {
         let Some(pg) = self.proc_mut(p).pages.remove(&addr) else {
             return;
@@ -1131,7 +1147,7 @@ fn main(info: &'static StartInfo) -> ! {
             // Alaya asks: run a Linux program and answer when it ends.
             let test = files::TESTS
                 .get(m.words[0] as usize)
-                .filter(|_| label == lx::RUN);
+                .filter(|t| label == lx::RUN && !t.image.is_empty());
             let Some(test) = test else {
                 let _ = alaya_sys::reply(rep, &Msg::new(lx::BAD, &[]));
                 continue;

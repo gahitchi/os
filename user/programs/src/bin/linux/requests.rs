@@ -75,7 +75,8 @@ impl World {
                     0
                 }
             }
-            Sys::Mprotect | Sys::Madvise => 0,
+            Sys::Mprotect => self.mprotect(p, a[0], a[1], a[2]),
+            Sys::Madvise => 0,
             Sys::Ioctl => {
                 if self.ofd(p, a[0]).is_some() {
                     -e::ENOTTY
@@ -252,6 +253,33 @@ impl World {
             page += PAGE;
         }
         base as i64
+    }
+
+    /// mprotect: what a program may do with its pages. A C library asks
+    /// for a thread's stack as untouchable memory, then opens all of it
+    /// but the guard page at the bottom. Alaya has no untouchable pages
+    /// for a Linux program yet: those stay readable only.
+    fn mprotect(&mut self, p: usize, addr: u64, len: u64, prot: u64) -> i64 {
+        const PROT_WRITE: u64 = 2;
+        const PROT_EXEC: u64 = 4;
+        if !addr.is_multiple_of(PAGE) || addr.saturating_add(len) > LIMIT {
+            return -e::EINVAL;
+        }
+        let mut f = 0;
+        if prot & PROT_WRITE != 0 {
+            f |= map::WRITE;
+        }
+        if prot & PROT_EXEC != 0 {
+            f |= map::EXECUTE;
+        }
+        let mut page = addr;
+        while page < addr + len {
+            if self.protect_page(p, page, f).is_err() {
+                return -e::ENOMEM;
+            }
+            page += PAGE;
+        }
+        0
     }
 
     /// nanosleep and clock_nanosleep: wait for the clock.

@@ -3,9 +3,11 @@
 //! QEMU. Kept free of dependencies so it builds anywhere Rust does.
 //!
 //! Host tools needed: git, make, a C compiler (to build Limine's small
-//! installer), xorriso, and qemu-system-x86_64.
+//! installer), xorriso, and qemu-system-x86_64; clang, lld, llvm-ar and
+//! curl for the Linux test programs and their C library (musl).
 
 mod bundles;
+mod musl;
 
 use std::env;
 use std::fs;
@@ -382,10 +384,14 @@ const FONTS: [&str; 4] = [
 /// (`.cargo/config.toml`), in a target directory of their own so the two
 /// builds do not invalidate each other. Returns the first program's path.
 fn build_init(arch: Arch, release: bool) -> Result<PathBuf, String> {
+    // The C library the Linux test programs are built with (milestone
+    // 8b, step 2b).
+    let musl = musl::ensure(arch)?;
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(root())
         .env("RUSTFLAGS", USER_RUSTFLAGS)
+        .env("ALAYA_MUSL", &musl)
         .args([
             "build",
             "--package",

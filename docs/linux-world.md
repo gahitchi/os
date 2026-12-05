@@ -31,7 +31,7 @@ is not on Linux.
 
 ## What it answers today
 
-- **Memory**: `brk`, `mmap` (anonymous), `munmap`, `mprotect`, `madvise`.
+- **Memory**: `brk`, `mmap` (anonymous), `munmap`, `mprotect` (a page can be made writable or read-only again; "no access" stays read-only for now, so a thread stack's guard page only refuses writes), `madvise`.
 - **Processes** (step 2): `fork`, `vfork` and `clone` make a copy of the
   process with its memory copied (never shared, also for `vfork` and
   `CLONE_VM`; decision 167); `execve` runs another program in the same
@@ -168,9 +168,29 @@ The test programs:
 The check runs them from their own folder, as Alaya runs them from `/bin`,
 because `procs` starts `./hello`.
 
+## A real C library (step 2b, decision 174)
+
+The test programs above talk to the kernel directly. `libc` is built the
+way everyday Linux programs are: on a real C library, musl. `cargo xtask`
+builds musl 1.2.6 from its source for each processor (once; it is kept in
+`build/musl/`), after checking the source file's SHA-256 fingerprint. It
+downloads the source from musl's own site, or Ubuntu's archive as a second
+place; a copy put in `build/downloads/` by hand is used too, after the same
+check. Building it needs `clang`, `lld`, `llvm-ar`, `make` and `curl`.
+
+On ARM, C's `long double` is a 128-bit number done in software by small
+helpers that C compilers bring along. Rust brings the same helpers for
+every processor it builds for, so Alaya links Rust's copy (from the Rust
+toolchain already installed) instead of fetching another compiler's.
+
+`libc` prints with `printf` (numbers too), parses numbers, makes 300
+memory blocks and a large one, sorts, splits strings, reads a file next to
+it, runs three POSIX threads under a mutex, sleeps, reads the clock and
+runs an exit handler. The two-world check compares it with real Linux like
+the others.
+
 ## Next
 
-A real C library (musl, built from source on GitHub's machines) and then
-dynamic linking, files in Linux home (a folder in your documents, with
-history and undo), pseudo-terminals in the terminal, a simple network, and
-then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
+Dynamic linking (programs that load the C library when they start), files
+in Linux home (a folder in your documents, with history and undo),
+pseudo-terminals in the terminal, a simple network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).

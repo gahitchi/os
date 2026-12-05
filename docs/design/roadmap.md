@@ -167,7 +167,7 @@ One thing still open from milestone 3: the "call and answer" speed measured on y
 
 **What you'll see.** Browse, download and back up to a cloud you choose; music and game sound that never crackles while everything else is busy.
 
-**What it includes.** The full network stack, every connection in the ledger, the private-file guard for the network, cloud backup (S3 or WebDAV), the sound server on a guaranteed time budget, Bluetooth-style audio paths prepared. The outbox for Alaya's own mail and upload apps (hold for your OK); sound gaps join the Experience Guardian. Microphone answers ("is someone speaking", not the sound). Sound for the Linux world, so chat and music apps work (decision 92).
+**What it includes.** The full network stack, every connection in the ledger, "what this app sends": a plain summary of what data an app would send and where, shown before you approve it, and nothing beyond it leaves without asking (decision 173), the private-file guard for the network, cloud backup (S3 or WebDAV), the sound server on a guaranteed time budget, Bluetooth-style audio paths prepared. The outbox for Alaya's own mail and upload apps (hold for your OK); sound gaps join the Experience Guardian. Microphone answers ("is someone speaking", not the sound). Sound for the Linux world, so chat and music apps work (decision 92).
 
 **How it's tested on your laptop.** One hour of music under full load: zero gaps. Network fuzzing. The leak-guard test: an app that read a private file can't go online without asking.
 
@@ -205,11 +205,11 @@ Linux stays in charge of your laptop. Alaya keeps running inside KVM, and Linux 
 
 ## Phase E. Games and everyday use
 
-### Milestone 14. Windows games (very large)
+### Milestone 14. Windows apps and games (very large)
 
-**What you'll see.** Steam's Windows version and Windows games running on Alaya, with steady frames.
+**What you'll see.** Everyday Windows programs (installers, office and creative tools, utilities) and Windows games through Steam running on Alaya almost as if they were made for it: their own windows on the desktop, files opened and saved through Alaya's Open and Save windows, with steady frames.
 
-**What it includes.** Steam's Linux version with Proton running in the Linux world (decision 92); DXVK and vkd3d for DirectX; a fixed set of test games; per-person mod layers (decision 63) with "all mods off" and "back to clean"; one click to go back to a game's version before its last update (decision 91); the Play look's game panel; game mode. Deep anti-cheat games stay "not yet". Driverless printing and scanning.
+**What it includes.** Wine in the Linux world for Windows programs in general (decisions 92 and 171), with each Windows program in its own Linux-world box like any app; Steam's Linux version with Proton running in the Linux world (decision 92); DXVK and vkd3d for DirectX; a fixed set of test games; per-person mod layers (decision 63) with "all mods off" and "back to clean"; one click to go back to a game's version before its last update (decision 91); the Play look's game panel; game mode. Deep anti-cheat games stay "not yet". Driverless printing and scanning.
 
 **How it's tested on your laptop.** The test games against the frame-time gates, in KVM with the NVIDIA card handed over.
 
@@ -240,6 +240,15 @@ Linux stays in charge of your laptop. Alaya keeps running inside KVM, and Linux 
 ## Parked ideas (from `new-ideas.md`, for later)
 
 Asking your computer; live handoff for every app; a shared home for your data that any app can open (personal state plane); handing work to your other computer with the same limits (portable authority); your machines as one computer; a computer that never turns off; a true battery screen; an internet identity per task; the flight recorder; updating the kernel itself without a restart (after milestone 12, decision 70).
+
+## What changed on 5 December 2026 (the person's rules)
+
+- Deadline: a complete Alaya, the same system on PCs and phones, before the new year. Work runs on a schedule (a daily building session, a weekly testing evening on Saturday), and the person can build or test at any other time.
+- Rust is the main language; other languages only where truly necessary, and no Python where it can be avoided (decision 170).
+- No bloatware (most important) and no spyware (decision 172): Alaya ships only what the person chose, and nothing reports on them.
+- Before you approve an app, Alaya shows what data it would send and where (decision 173, milestone 10; first in the Linux world's network, 8b step 4).
+- Later: people can mod Alaya itself as they like (system mods, a future item after milestone 16), with undo and "back to clean".
+- Linux and Windows apps in general, not only games, should run almost natively (decision 171): the Linux world (milestone 8b) is the base for both, and milestone 14 now covers Windows programs in general through Wine, not only games.
 
 ## What changed on 20 November 2026 (other processors, `any-device.md`)
 
