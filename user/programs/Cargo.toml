@@ -62,6 +62,6 @@ bench = false
 
 [[bin]]
 name = "linux"
-path = "src/bin/linux.rs"
+path = "src/bin/linux/main.rs"
 test = false
 bench = false

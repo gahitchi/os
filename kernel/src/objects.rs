@@ -39,6 +39,68 @@ fn arg_cap(m: &Phys, me: u64, h: u64, kind: Kind, need: u8) -> Result<(SlotRef, 
     Ok((at, c))
 }
 
+/// `linux::CLONE`: thread `t` becomes a copy of the thread `a[1]` names
+/// (decision 167). Both are stopped, or waiting for the answer to a
+/// Linux request, and neither runs on a core.
+fn clone_thread(m: &Phys, me: u64, t: u64, a: [u64; 6]) -> Result<Outcome, Error> {
+    use linux::clone;
+    let (_, c) = arg_cap(m, me, a[1], Kind::Thread, rights::READ)?;
+    let s = c.object;
+    if s == t {
+        return Err(Error::InvalidArgument);
+    }
+    let (src, dst) = (tcb(s), tcb(t));
+    let asking = |x: &Tcb| x.flags & tflag::FAULTING != 0 && x.flags2 & tflag2::LINUX_CALL != 0;
+    if src.state != state::STOPPED && !asking(src) {
+        return Err(Error::Busy);
+    }
+    if (src.flags | dst.flags) & tflag::CURRENT != 0 {
+        return Ok(Outcome::Restart);
+    }
+    let flags = a[2];
+    if flags & clone::SP != 0 && a[3] >= USER_END {
+        return Err(Error::InvalidArgument);
+    }
+    let mut r = src.regs;
+    // The request the copy goes on from: the one the other was making, or
+    // (stopped anywhere) the number register as it is.
+    let nr = if asking(src) {
+        r.keep_call_nr(src.fault[0]);
+        src.fault[0]
+    } else {
+        r.linux_call().0
+    };
+    if flags & clone::CHILD != 0 {
+        r.set_linux_result(nr, 0);
+    }
+    if flags & clone::SP != 0 {
+        r.jump(r.pc(), a[3]);
+    }
+    if flags & clone::TLS != 0 && !r.set_tls_checked(a[4]) {
+        return Err(Error::InvalidArgument);
+    }
+    dst.regs = r;
+    dst.fault[0] = nr;
+    dst.flags &= !tflag::SYSCALL;
+    dst.flags2 = (dst.flags2 & !tflag2::LINUX) | (src.flags2 & tflag2::LINUX);
+    if src.flags & tflag::FPU_READY != 0 {
+        let hhdm = crate::limine::hhdm_offset().unwrap();
+        // SAFETY: both are thread objects (4 KiB each, distinct), and
+        // neither one's FPU state is live on a core (CURRENT is clear).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (s + hhdm + obj::FPU_OFFSET) as *const u8,
+                (t + hhdm + obj::FPU_OFFSET) as *mut u8,
+                obj::FPU_BYTES as usize,
+            );
+        }
+        dst.flags |= tflag::FPU_READY;
+    } else {
+        dst.flags &= !tflag::FPU_READY;
+    }
+    OK
+}
+
 /// Operations on a thread capability `c`, invoked by thread `me`.
 pub fn thread(
     m: &mut Phys,
@@ -167,6 +229,26 @@ pub fn thread(
                     th.regs.jump(a[1], a[2]);
                     OK
                 }
+                linux::REGS | linux::SET_REGS | linux::CLONE if !stopped && !asking => {
+                    Err(Error::Busy)
+                }
+                linux::REGS => done([0, 1, 2, 3].map(|k| th.regs.reg(a[1] + k))),
+                linux::SET_REGS => {
+                    if a[2] > 3 {
+                        return Err(Error::InvalidArgument);
+                    }
+                    let mut r = th.regs;
+                    for k in 0..a[2] {
+                        if !r.set_reg(a[1] + k, a[3 + k as usize]) {
+                            return Err(Error::InvalidArgument);
+                        }
+                    }
+                    th.regs = r;
+                    // Every register counts now: return the long way.
+                    th.flags &= !tflag::SYSCALL;
+                    OK
+                }
+                linux::CLONE => clone_thread(m, me, t, a),
                 _ => Err(Error::InvalidArgument),
             }
         }

@@ -1599,11 +1599,14 @@ pub mod linux {
     /// program it may run at once.
     pub const G_WORLD: u64 = 3;
     pub const G_SCS: u64 = 4;
-    pub const SCS: u64 = 4;
+    /// Linux threads at once (all processes together).
+    pub const SCS: u64 = 12;
     /// Run a Linux test program: word 0 = which ([`HELLO`]...). The answer
     /// comes when it ends: [`DONE`], words = exit code (128 + 11 after a
     /// crash), bytes printed, a hash of them (FNV-1a), requests made,
-    /// requests the world did not know.
+    /// requests the world did not know, and (low 16 bits) processes
+    /// still running when the first one ended, which end with it, then
+    /// (from bit 16) how many sources the first one's output came from.
     pub const RUN: u64 = 1;
     pub const DONE: u64 = 2;
     pub const BAD: u64 = 3;
@@ -1612,6 +1615,9 @@ pub mod linux {
     pub const HELLO: u64 = 0;
     pub const SANDBOX: u64 = 1;
     pub const CRASH: u64 = 2;
+    pub const PROCS: u64 = 3;
+    pub const THREADS: u64 = 4;
+    pub const SIGNALS: u64 = 5;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

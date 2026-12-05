@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Milestone 8b checks, step one: Linux programs in the Linux world
-//! (decisions 163 to 166).
+//! Milestone 8b checks: Linux programs in the Linux world (step one,
+//! decisions 163 to 166) and Linux processes, threads and signals (step
+//! two, decisions 167 to 169).
 
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
@@ -43,6 +44,13 @@ static WORLD_SCS_EP: AtomicU64 = AtomicU64::new(0);
 /// Ask the Linux world to run test program `which`; wait for it to end.
 /// Returns (exit code, bytes printed, requests, unknown requests).
 fn run_linux(which: u64) -> (u64, u64, u64, u64) {
+    let (code, printed, requests, unknown, _, _) = run_linux_all(which);
+    (code, printed, requests, unknown)
+}
+
+/// As [`run_linux`], also with the processes that ended with the first
+/// one and how many sources its output came from.
+fn run_linux_all(which: u64) -> (u64, u64, u64, u64, u64, u64) {
     let m = alaya_sys::ipc_call(
         WORLD_EP.load(SeqCst),
         &Msg::new(lx::RUN, &[which]),
@@ -55,7 +63,7 @@ fn run_linux(which: u64) -> (u64, u64, u64, u64) {
         m.label()
     );
     let w = m.words;
-    (w[0], w[1], w[3], w[4])
+    (w[0], w[1], w[3], w[4], w[5] & 0xffff, w[5] >> 16)
 }
 
 pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
@@ -97,5 +105,45 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     assert!(code == 0, "the Linux world did not go on after a crash");
     pass(
         "a Linux program that crashes leaves a flight record in plain words, and the Linux world goes on",
+    );
+
+    // ---- 130. Processes: fork, wait, pipes, execve, /proc/self.
+    let (code, printed, requests, unknown, left, sources) = run_linux_all(lx::PROCS);
+    say!(
+        "procs: exit {code}, {printed} bytes, {requests} requests, {unknown} unknown, {left} left running, {sources} sources"
+    );
+    assert!(code == 0, "procs ended with {code}");
+    assert!(unknown == 0, "procs asked for {unknown} unknown things");
+    assert!(printed > 300, "procs printed only {printed} bytes");
+    pass(
+        "a Linux program copies itself, waits for its children, starts another program in a child and reads its output through a pipe",
+    );
+
+    // ---- 131. What a program read travels with what it passes on, and
+    // nothing it started outlives it.
+    assert!(
+        sources == 1,
+        "procs' output came from {sources} sources, not the one file its child read"
+    );
+    assert!(
+        left == 1,
+        "{left} helpers outlived procs, not the one it left"
+    );
+    pass(
+        "what a child read travels through a pipe to its parent, and a helper left behind ends with the program that started it",
+    );
+
+    // ---- 132. Threads.
+    let (code, _, _, unknown) = run_linux(lx::THREADS);
+    assert!(code == 0, "threads ended with {code}");
+    assert!(unknown == 0, "threads asked for {unknown} unknown things");
+    pass("a Linux program runs three threads in one memory that count together under a futex lock");
+
+    // ---- 133. Signals.
+    let (code, _, _, unknown) = run_linux(lx::SIGNALS);
+    assert!(code == 0, "signals ended with {code}");
+    assert!(unknown == 0, "signals asked for {unknown} unknown things");
+    pass(
+        "Linux signals: handlers that give every register back, blocked signals, a parent told of its child, signals that end programs and interrupt a wait",
     );
 }

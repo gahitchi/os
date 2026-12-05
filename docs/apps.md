@@ -127,3 +127,7 @@ How they run: [linux-world.md](linux-world.md).
 - 127: a Linux program built from source (`hello`) runs unchanged in the Linux world: its memory, clock, thread pointer and output answered as Linux would; it prints exactly what it prints on a real Linux machine (the two-world check).
 - 128: a Linux program (`sandbox`) reaches nothing of Alaya's: unknown call numbers get Linux's "not implemented", from the world or, beyond any Linux call, from the kernel itself; a bad pointer gets "bad address".
 - 129: a Linux program that crashes (`crash`) leaves a flight record in plain words, and the Linux world goes on running the next one.
+- 130: a Linux program (`procs`) copies itself (fork), waits for its children with their exit codes, reads a child's words through a pipe, starts `hello` in a child with its output in a pipe (execve), and finds itself in `/proc/self`.
+- 131: what a child read travels through a pipe to its parent (decision 169), and a helper left running ends with the program that started it (decision 168).
+- 132: three threads of one Linux program (`threads`) share its memory and count together under a futex lock; it waits for each through its cleared child tid.
+- 133: Linux signals (`signals`): a handler that gives every register back, a blocked signal that waits, a parent told of its child's end, signals that end a waiting and a busy child, a waiting read interrupted, an ignored SIGPIPE.

@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Answering Linux requests: memory, processes, threads, futexes, time
+//! (files are in `files.rs`, signals in `signals.rs`).
+
+use alloc::vec::Vec;
+
+use alaya_sys::abi::{linux, map};
+
+use crate::calls::{MACHINE, Sys, clone_args, sys_of};
+use crate::signals;
+use crate::{
+    Ans, Block, LIMIT, MMAP_BASE, PAGE, PROCS, STACK_PAGES, STACK_TOP, Task, World, e, exited,
+};
+
+const CLONE_VM: u64 = 0x100;
+const CLONE_THREAD: u64 = 0x10000;
+const CLONE_SETTLS: u64 = 0x80000;
+const CLONE_PARENT_SETTID: u64 = 0x100000;
+const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+const CLONE_CHILD_SETTID: u64 = 0x1000000;
+
+impl World {
+    /// Answer one Linux request of task `t`. Requests that wait are asked
+    /// again later with the same arguments, so they change nothing before
+    /// they know they can finish.
+    pub fn request(&mut self, t: usize, nr: u64, a: [u64; 6]) -> Ans {
+        let p = self.task(t).proc;
+        let sys = sys_of(nr);
+        let r: i64 = match sys {
+            Sys::Read => return self.read(p, a[0], a[1], a[2]),
+            Sys::Write => return self.write(p, a[0], a[1], a[2]),
+            Sys::Readv => return self.vector(p, a[0], a[1], a[2], false),
+            Sys::Writev => return self.vector(p, a[0], a[1], a[2], true),
+            Sys::Open => self.openat(p, a[0], a[1]),
+            Sys::Openat => self.openat(p, a[1], a[2]),
+            Sys::Close => self.close_fd(p, a[0]),
+            Sys::Lseek => self.lseek(p, a[0], a[1] as i64, a[2]),
+            Sys::Fstat => self.fstat(p, a[0], a[1]),
+            Sys::Newfstatat => self.stat_path(p, a[0], a[1], a[2], a[3]),
+            Sys::Access => self.access(p, a[0]),
+            Sys::Faccessat => self.access(p, a[1]),
+            Sys::Pipe => self.pipe(p, a[0], 0),
+            Sys::Pipe2 => self.pipe(p, a[0], a[1]),
+            Sys::Dup => self.dup(p, a[0], 0, false, false),
+            Sys::Dup2 => {
+                if self.ofd(p, a[0]).is_none() {
+                    -e::EBADF
+                } else {
+                    self.dup(p, a[0], a[1], true, false)
+                }
+            }
+            Sys::Dup3 => {
+                if a[0] == a[1] {
+                    -e::EINVAL
+                } else {
+                    self.dup(p, a[0], a[1], true, a[2] & crate::files::O_CLOEXEC != 0)
+                }
+            }
+            Sys::Fcntl => self.fcntl(p, a[0], a[1], a[2]),
+            Sys::Readlink => self.readlink(p, a[0], a[1], a[2]),
+            Sys::Readlinkat => self.readlink(p, a[1], a[2], a[3]),
+            Sys::Getcwd => self.getcwd(p, a[0], a[1]),
+            Sys::Chdir => self.chdir(p, a[0]),
+            Sys::Brk => self.brk(p, a[0]) as i64,
+            Sys::Mmap => self.mmap(p, a),
+            Sys::Munmap => {
+                if !a[0].is_multiple_of(PAGE) {
+                    -e::EINVAL
+                } else {
+                    let mut page = a[0];
+                    while page < a[0].saturating_add(a[1]).min(LIMIT) {
+                        self.unmap_page(p, page);
+                        page += PAGE;
+                    }
+                    0
+                }
+            }
+            Sys::Mprotect | Sys::Madvise => 0,
+            Sys::Ioctl => {
+                if self.ofd(p, a[0]).is_some() {
+                    -e::ENOTTY
+                } else {
+                    -e::EBADF
+                }
+            }
+            Sys::Getpid => self.proc(p).pid as i64,
+            Sys::Getppid => self.proc(p).ppid as i64,
+            Sys::Gettid => self.task(t).tid as i64,
+            Sys::Getpgid | Sys::Setsid => self.proc(p).pid as i64,
+            Sys::Setpgid => 0,
+            Sys::Getuid => 1000,
+            Sys::SetTidAddress => {
+                self.task_mut(t).clear_tid = a[0];
+                self.task(t).tid as i64
+            }
+            Sys::SetRobustList | Sys::SigAltStack | Sys::SchedYield => 0,
+            Sys::Uname => {
+                let mut u = [0u8; 65 * 6];
+                for (k, s) in [
+                    "Linux",
+                    "alaya",
+                    "6.1.0-alaya",
+                    "#1 Alaya",
+                    MACHINE,
+                    "(none)",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    u[65 * k..65 * k + s.len()].copy_from_slice(s.as_bytes());
+                }
+                if self.put(p, a[0], &u) { 0 } else { -e::EFAULT }
+            }
+            Sys::ClockGettime => {
+                let t = alaya_sys::clock();
+                let hz = self.clock_hz.max(1);
+                let sec = t / hz;
+                let nsec = ((t % hz) as u128 * 1_000_000_000 / hz as u128) as u64;
+                let mut b = [0u8; 16];
+                b[..8].copy_from_slice(&sec.to_le_bytes());
+                b[8..].copy_from_slice(&nsec.to_le_bytes());
+                if self.put(p, a[1], &b) { 0 } else { -e::EFAULT }
+            }
+            Sys::Nanosleep => return self.sleep(p, a[0], false),
+            Sys::ClockNanosleep => return self.sleep(p, a[2], a[1] & 1 != 0),
+            Sys::Getrandom => {
+                let len = a[1].min(1 << 16);
+                let mut v = Vec::with_capacity(len as usize);
+                while (v.len() as u64) < len {
+                    v.extend(self.random().to_le_bytes());
+                }
+                v.truncate(len as usize);
+                if self.put(p, a[0], &v) {
+                    len as i64
+                } else {
+                    -e::EFAULT
+                }
+            }
+            Sys::ArchPrctl => match a[0] {
+                // ARCH_SET_FS
+                0x1002 if a[1] < LIMIT => {
+                    let th = self.task(t).thread;
+                    match alaya_sys::thread_linux(th, linux::TLS, a[1], 0) {
+                        Ok(()) => 0,
+                        Err(_) => -e::EINVAL,
+                    }
+                }
+                _ => -e::EINVAL,
+            },
+            Sys::SigAction => self.sigaction(p, a[0], a[1], a[2], a[3]),
+            Sys::SigProcMask => self.sigprocmask(t, a[0], a[1], a[2], a[3]),
+            Sys::SigReturn => return self.sigreturn(t),
+            Sys::Kill => self.kill(p, a[0] as i32 as i64, a[1]),
+            Sys::Tkill => self.tkill(None, a[0], a[1]),
+            Sys::Tgkill => self.tkill(Some(a[0]), a[1], a[2]),
+            Sys::Futex => return self.futex(t, a),
+            Sys::Fork | Sys::Vfork => self.fork(t, 0, 0, 0, 0, 0),
+            Sys::Clone => {
+                let (flags, stack, ptid, ctid, tls) = clone_args(a);
+                if flags & CLONE_THREAD != 0 {
+                    self.new_task(t, flags, stack, ptid, ctid, tls)
+                } else {
+                    self.fork(t, flags, stack, ptid, ctid, tls)
+                }
+            }
+            Sys::Execve => return self.execve(t, a[0], a[1], a[2]),
+            Sys::Wait4 => return self.wait4(p, a[0] as i32 as i64, a[1], a[2]),
+            Sys::Exit => {
+                self.proc_mut(p).note(crate::Seen {
+                    sys,
+                    args: [a[0], a[1], a[2]],
+                    result: 0,
+                });
+                self.exit_task(t, a[0] & 0xff);
+                return Ans::Gone;
+            }
+            Sys::ExitGroup => {
+                self.proc_mut(p).note(crate::Seen {
+                    sys,
+                    args: [a[0], a[1], a[2]],
+                    result: 0,
+                });
+                self.end_proc(p, exited(a[0]));
+                return Ans::Gone;
+            }
+            Sys::Unknown(_) => -e::ENOSYS,
+        };
+        Ans::Now(r)
+    }
+
+    fn brk(&mut self, p: usize, want: u64) -> u64 {
+        let (start, now) = {
+            let pr = self.proc(p);
+            (pr.brk_start, pr.brk)
+        };
+        if want < start || want >= MMAP_BASE {
+            return now;
+        }
+        let mut page = now;
+        while page < want {
+            if self.map_page(p, page, map::WRITE).is_err() {
+                return now;
+            }
+            page += PAGE;
+        }
+        let new = want.next_multiple_of(PAGE);
+        self.proc_mut(p).brk = new.max(now);
+        want
+    }
+
+    fn mmap(&mut self, p: usize, a: [u64; 6]) -> i64 {
+        const PROT_WRITE: u64 = 2;
+        const PROT_EXEC: u64 = 4;
+        const MAP_FIXED: u64 = 0x10;
+        const MAP_ANONYMOUS: u64 = 0x20;
+        let (hint, len, prot, flags) = (a[0], a[1], a[2], a[3]);
+        if len == 0 || flags & MAP_ANONYMOUS == 0 {
+            return if len == 0 { -e::EINVAL } else { -e::ENODEV };
+        }
+        let len = len.next_multiple_of(PAGE);
+        let base = if flags & MAP_FIXED != 0 {
+            if !hint.is_multiple_of(PAGE) {
+                return -e::EINVAL;
+            }
+            let mut page = hint;
+            while page < hint + len {
+                self.unmap_page(p, page);
+                page += PAGE;
+            }
+            hint
+        } else {
+            let pr = self.proc_mut(p);
+            let b = pr.mmap_next;
+            pr.mmap_next += len + PAGE;
+            b
+        };
+        if base + len > STACK_TOP - STACK_PAGES * PAGE {
+            return -e::ENOMEM;
+        }
+        let mut f = 0;
+        if prot & PROT_WRITE != 0 {
+            f |= map::WRITE;
+        }
+        if prot & PROT_EXEC != 0 {
+            f |= map::EXECUTE;
+        }
+        let mut page = base;
+        while page < base + len {
+            if self.map_page(p, page, f).is_err() {
+                return -e::ENOMEM;
+            }
+            page += PAGE;
+        }
+        base as i64
+    }
+
+    /// nanosleep and clock_nanosleep: wait for the clock.
+    fn sleep(&mut self, p: usize, req: u64, absolute: bool) -> Ans {
+        let (Some(sec), Some(nsec)) = (self.get_u64(p, req), self.get_u64(p, req + 8)) else {
+            return Ans::Now(-e::EFAULT);
+        };
+        if nsec >= 1_000_000_000 {
+            return Ans::Now(-e::EINVAL);
+        }
+        let span = self.ticks_for(sec.saturating_mul(1_000_000_000).saturating_add(nsec));
+        let now = alaya_sys::clock();
+        let until = if absolute { span } else { now + span };
+        if until <= now {
+            return Ans::Now(0);
+        }
+        Ans::Wait(Block::Sleep { until })
+    }
+
+    fn futex(&mut self, t: usize, a: [u64; 6]) -> Ans {
+        const WAIT: u64 = 0;
+        const WAKE: u64 = 1;
+        const WAIT_BITSET: u64 = 9;
+        const WAKE_BITSET: u64 = 10;
+        let p = self.task(t).proc;
+        let (addr, op, val) = (a[0], a[1] & 0x7f, a[2] as u32);
+        if !addr.is_multiple_of(4) {
+            return Ans::Now(-e::EINVAL);
+        }
+        match op {
+            WAIT | WAIT_BITSET => {
+                let Some(now) = self.get_u32(p, addr) else {
+                    return Ans::Now(-e::EFAULT);
+                };
+                if now != val {
+                    return Ans::Now(-e::EAGAIN);
+                }
+                let until = if a[3] == 0 {
+                    0
+                } else {
+                    let (Some(s), Some(ns)) = (self.get_u64(p, a[3]), self.get_u64(p, a[3] + 8))
+                    else {
+                        return Ans::Now(-e::EFAULT);
+                    };
+                    let span = self.ticks_for(s.saturating_mul(1_000_000_000).saturating_add(ns));
+                    // WAIT's timeout is relative, WAIT_BITSET's absolute.
+                    if op == WAIT {
+                        alaya_sys::clock() + span.max(1)
+                    } else {
+                        span.max(1)
+                    }
+                };
+                Ans::Wait(Block::Futex { addr, until })
+            }
+            WAKE | WAKE_BITSET => Ans::Now(self.futex_wake(p, addr, a[2]) as i64),
+            _ => Ans::Now(-e::ENOSYS),
+        }
+    }
+
+    /// Wake up to `n` threads of process `p` waiting on `addr`.
+    fn futex_wake(&mut self, p: usize, addr: u64, n: u64) -> u64 {
+        let mut woken = 0;
+        for u in 0..crate::TASKS {
+            if woken >= n.min(i32::MAX as u64) {
+                break;
+            }
+            let waits = self.tasks[u].as_ref().is_some_and(|x| {
+                x.proc == p
+                    && matches!(x.waiting.as_ref().map(|w| w.block),
+                        Some(Block::Futex { addr: a, .. }) if a == addr)
+            });
+            if waits {
+                self.finish(u, 0);
+                woken += 1;
+            }
+        }
+        woken
+    }
+
+    /// A new process copied from task `t`'s (fork, vfork, clone without
+    /// CLONE_THREAD). Memory is copied, never shared: CLONE_VM and
+    /// CLONE_VFORK copy too (decision 167).
+    fn fork(&mut self, t: usize, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+        let _ = CLONE_VM;
+        let p = self.task(t).proc;
+        let (Some(c), Some(ct)) = (self.free_proc(), self.free_task()) else {
+            return -e::EAGAIN;
+        };
+        let pid = self.new_pid();
+        let (ppid, job, exe) = {
+            let pr = self.proc(p);
+            (pr.pid, pr.job, pr.exe.clone())
+        };
+        let mut child = self.blank_proc(pid, ppid, job, &exe);
+        {
+            let pr = self.proc(p);
+            child.name = pr.name.clone();
+            child.argv = pr.argv.clone();
+            child.cwd = pr.cwd.clone();
+            child.actions = pr.actions;
+            child.brk_start = pr.brk_start;
+            child.brk = pr.brk;
+            child.mmap_next = pr.mmap_next;
+            child.sources = pr.sources.clone();
+        }
+        child.fds = self.copy_fds(p);
+        self.procs[c] = Some(child);
+        let made = (|| {
+            let (ut, space) = self.new_memory()?;
+            let ch = self.proc_mut(c);
+            ch.ut = ut;
+            ch.space = space;
+            let pages: Vec<(u64, u64)> = self
+                .proc(p)
+                .pages
+                .iter()
+                .map(|(&a, pg)| (a, pg.flags))
+                .collect();
+            for (addr, f) in pages {
+                self.map_page(c, addr, f)?;
+                let src = self.bytes(p, addr, PAGE).unwrap();
+                self.bytes(c, addr, PAGE).unwrap().copy_from_slice(src);
+            }
+            let th = self.new_thread(c, ct)?;
+            let parent = self.task(t);
+            let mask = parent.mask;
+            let mut cf = linux::clone::CHILD;
+            if stack != 0 {
+                cf |= linux::clone::SP;
+            }
+            if flags & CLONE_SETTLS != 0 {
+                cf |= linux::clone::TLS;
+            }
+            alaya_sys::thread_linux_clone(th, parent.thread, cf, stack, tls)?;
+            self.tasks[ct] = Some(Task {
+                tid: pid,
+                proc: c,
+                thread: th,
+                snap: 0,
+                waiting: None,
+                mask,
+                pending: 0,
+                saved_mask: None,
+                clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 {
+                    ctid
+                } else {
+                    0
+                },
+            });
+            Ok::<u64, alaya_sys::Error>(th)
+        })();
+        let th = match made {
+            Ok(th) => th,
+            Err(_) => {
+                self.tasks[ct] = None;
+                self.end_proc(c, crate::killed(9));
+                self.procs[c] = None;
+                return -e::ENOMEM;
+            }
+        };
+        if flags & CLONE_CHILD_SETTID != 0 {
+            self.put(c, ctid, &(pid as u32).to_le_bytes());
+        }
+        if flags & CLONE_PARENT_SETTID != 0 {
+            self.put(p, ptid, &(pid as u32).to_le_bytes());
+        }
+        if alaya_sys::sc_bind(self.scs[ct], th).is_err() || alaya_sys::thread_start(th).is_err() {
+            self.end_proc(c, crate::killed(9));
+            return -e::EAGAIN;
+        }
+        pid as i64
+    }
+
+    /// A new thread in task `t`'s process (clone with CLONE_THREAD).
+    fn new_task(
+        &mut self,
+        t: usize,
+        flags: u64,
+        stack: u64,
+        ptid: u64,
+        ctid: u64,
+        tls: u64,
+    ) -> i64 {
+        let p = self.task(t).proc;
+        let Some(nt) = self.free_task() else {
+            return -e::EAGAIN;
+        };
+        let Ok(th) = self.new_thread(p, nt) else {
+            return -e::ENOMEM;
+        };
+        let mut cf = linux::clone::CHILD;
+        if stack != 0 {
+            cf |= linux::clone::SP;
+        }
+        if flags & CLONE_SETTLS != 0 {
+            cf |= linux::clone::TLS;
+        }
+        if alaya_sys::thread_linux_clone(th, self.task(t).thread, cf, stack, tls).is_err() {
+            self.proc_mut(p).spare.push(th);
+            return -e::EINVAL;
+        }
+        let tid = self.new_pid();
+        let mask = self.task(t).mask;
+        self.tasks[nt] = Some(Task {
+            tid,
+            proc: p,
+            thread: th,
+            snap: 0,
+            waiting: None,
+            mask,
+            pending: 0,
+            saved_mask: None,
+            clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 {
+                ctid
+            } else {
+                0
+            },
+        });
+        if flags & CLONE_CHILD_SETTID != 0 {
+            self.put(p, ctid, &(tid as u32).to_le_bytes());
+        }
+        if flags & CLONE_PARENT_SETTID != 0 {
+            self.put(p, ptid, &(tid as u32).to_le_bytes());
+        }
+        if alaya_sys::sc_bind(self.scs[nt], th).is_err() || alaya_sys::thread_start(th).is_err() {
+            self.drop_task(nt, true);
+            return -e::EAGAIN;
+        }
+        tid as i64
+    }
+
+    /// Thread `t` ends (exit). The last thread ends its process.
+    fn exit_task(&mut self, t: usize, code: u64) {
+        let p = self.task(t).proc;
+        if self.tasks_of(p).len() == 1 {
+            self.end_proc(p, exited(code));
+            return;
+        }
+        let ct = self.task(t).clear_tid;
+        self.drop_task(t, true);
+        if ct != 0 && self.put(p, ct, &0u32.to_le_bytes()) {
+            self.futex_wake(p, ct, 1);
+        }
+    }
+
+    /// execve: the process runs another program in place of its own.
+    fn execve(&mut self, t: usize, path: u64, argv: u64, envp: u64) -> Ans {
+        let p = self.task(t).proc;
+        let Some(path) = self.cstr(p, path) else {
+            return Ans::Now(-e::EFAULT);
+        };
+        let full = self.full_path(p, &path);
+        let image = match full.strip_prefix("/bin/").and_then(crate::files::program) {
+            Some(i) => i,
+            None => {
+                return Ans::Now(match self.lookup(p, &full) {
+                    Ok(_) | Err(-13) => -e::EACCES,
+                    Err(x) => x,
+                });
+            }
+        };
+        if alaya_sys::elf::Elf::parse(image).is_none() {
+            return Ans::Now(-e::EACCES);
+        }
+        let (Some(args), Some(env)) = (self.cstrs(p, argv), self.cstrs(p, envp)) else {
+            return Ans::Now(-e::EFAULT);
+        };
+        // From here on the old program is gone: its other threads, its
+        // memory, its handlers.
+        for u in self.tasks_of(p) {
+            if u != t {
+                self.drop_task(u, false);
+            }
+        }
+        let old = self.task(t).thread;
+        let _ = alaya_sys::thread_stop(old);
+        let _ = alaya_sys::sc_unbind(self.scs[t]);
+        self.drop_memory(p);
+        self.close_on_exec(p);
+        {
+            let pr = self.proc_mut(p);
+            pr.exe = full.clone();
+            pr.name = crate::files::base_name(&full);
+            pr.argv = args.clone();
+            for act in pr.actions.iter_mut() {
+                if act.handler != signals::SIG_IGN {
+                    *act = signals::Action::default();
+                }
+            }
+        }
+        let started = (|| {
+            let (ut, space) = self.new_memory()?;
+            let pr = self.proc_mut(p);
+            pr.ut = ut;
+            pr.space = space;
+            let (entry, sp) = self.load(p, image, &args, &env)?;
+            let th = self.new_thread(p, t)?;
+            let task = self.task_mut(t);
+            task.thread = th;
+            task.snap = 0;
+            task.saved_mask = None;
+            task.clear_tid = 0;
+            self.run_thread(t, th, entry, sp)
+        })();
+        if started.is_err() {
+            // Too late to say no: as on Linux, the process dies.
+            say_failed(&full);
+            self.end_proc(p, crate::killed(signals::SIGSEGV));
+        }
+        Ans::Gone
+    }
+
+    /// wait4: a child that ended, or wait for one.
+    fn wait4(&mut self, p: usize, pid: i64, status: u64, options: u64) -> Ans {
+        const WNOHANG: u64 = 1;
+        let me = self.proc(p).pid;
+        let mut any = false;
+        for c in 0..PROCS {
+            let Some(ch) = self.procs[c].as_ref() else {
+                continue;
+            };
+            if ch.ppid != me || (pid > 0 && ch.pid != pid as u64) {
+                continue;
+            }
+            any = true;
+            if let Some(st) = ch.status {
+                let cpid = ch.pid;
+                if status != 0 && !self.put(p, status, &(st as u32).to_le_bytes()) {
+                    return Ans::Now(-e::EFAULT);
+                }
+                self.procs[c] = None;
+                return Ans::Now(cpid as i64);
+            }
+        }
+        if !any {
+            Ans::Now(-e::ECHILD)
+        } else if options & WNOHANG != 0 {
+            Ans::Now(0)
+        } else {
+            Ans::Wait(Block::Retry)
+        }
+    }
+}
+
+fn say_failed(path: &str) {
+    alaya_sys::say!("{path} could not start after execve");
+}

@@ -491,6 +491,31 @@ pub fn thread_linux(t: u64, what: u64, a: u64, b: u64) -> Result<(), Error> {
     call(t, abi::op::THREAD_LINUX, [what, a, b, 0, 0, 0]).map(|_| ())
 }
 
+/// Make stopped thread `t` a copy of thread `from` (decision 167), with
+/// [`abi::linux::clone`] flags; `sp` and `tls` count with their flags.
+pub fn thread_linux_clone(t: u64, from: u64, flags: u64, sp: u64, tls: u64) -> Result<(), Error> {
+    call(
+        t,
+        abi::op::THREAD_LINUX,
+        [abi::linux::CLONE, from, flags, sp, tls, 0],
+    )
+    .map(|_| ())
+}
+
+/// Four registers of thread `t` from index `i`.
+pub fn thread_linux_regs(t: u64, i: u64) -> Result<[u64; 4], Error> {
+    call(t, abi::op::THREAD_LINUX, [abi::linux::REGS, i, 0, 0, 0, 0])
+}
+
+/// Write registers of thread `t` from index `i` (at most 3).
+pub fn thread_linux_set_regs(t: u64, i: u64, v: &[u64]) -> Result<(), Error> {
+    let mut a = [abi::linux::SET_REGS, i, v.len() as u64, 0, 0, 0];
+    for (d, s) in a[3..].iter_mut().zip(v) {
+        *d = *s;
+    }
+    call(t, abi::op::THREAD_LINUX, a).map(|_| ())
+}
+
 pub mod cores;
 pub mod elf;
 pub mod heap;

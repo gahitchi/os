@@ -1210,7 +1210,10 @@ fn two_worlds(arch: Arch, seen: &[(String, String)]) -> Result<(), String> {
             .filter(|(n, _)| n == name)
             .map(|(_, t)| t.as_str())
             .collect();
+        // From their own folder, as in Alaya (where it is /bin): procs
+        // starts ./hello.
         let out = Command::new(dir.join(name))
+            .current_dir(&dir)
             .args(["one", "two"])
             .env_clear()
             .envs([("LANG", "C.UTF-8"), ("HOME", "/home"), ("PATH", "/bin")])

@@ -6,7 +6,7 @@ use std::{env, fs};
 /// programs built from `user/linux`, carried by the Linux world. A copy
 /// goes to `build/linux-tests/<arch>/`, so the same files can be run on a
 /// real Linux machine and their output compared (decision 166).
-const LINUX_TESTS: [&str; 3] = ["hello", "sandbox", "crash"];
+const LINUX_TESTS: [&str; 6] = ["hello", "sandbox", "crash", "procs", "threads", "signals"];
 
 fn linux_tests(dir: &str) {
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
@@ -25,6 +25,13 @@ fn linux_tests(dir: &str) {
         let elf = out.join(format!("linux-{name}"));
         let status = Command::new(&cc)
             .arg(format!("--target={arch}-linux-gnu"))
+            // No C library to call for atomics: on ARM, use the
+            // instructions themselves (some clang versions call helpers).
+            .args(if arch == "aarch64" {
+                &["-mno-outline-atomics"][..]
+            } else {
+                &[][..]
+            })
             .args([
                 "-ffreestanding",
                 "-nostdlib",
