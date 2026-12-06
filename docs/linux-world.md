@@ -189,8 +189,50 @@ it, runs three POSIX threads under a mutex, sleeps, reads the clock and
 runs an exit handler. The two-world check compares it with real Linux like
 the others.
 
+## Shared libraries (step 2c, decision 175)
+
+Most Linux programs do not carry their C library inside them. They name a
+loader (their "interpreter", for musl `/lib/ld-musl-<arch>.so.1`) and the
+libraries they need, and they are movable: they can be placed at any
+address. `shared` is built that way, as a position-independent program
+that needs `libc.so` and `libgreet.so`, a small library of Alaya's own
+(`user/linux/tests/greet.c`).
+
+- `cargo xtask` now builds musl's shared library too (`libc.so`, which is
+  also musl's loader), stripped of its debugging names. musl's own
+  complex-number multiplication needs four small helpers a C compiler's
+  runtime usually brings; Alaya has its own
+  (`user/linux/musl/complex.c`, the C standard's algorithm), and on ARM
+  Rust's copy of the `long double` helpers again.
+- The Linux world shows `/lib`: the loader, `libc.so` and `libgreet.so`.
+- When it starts a program, it places a movable one at `0x55_5540_0000`;
+  if the program names a loader, it places the loader at
+  `0x7f_8000_0000` and starts that instead, telling it where the program
+  is (`AT_PHDR`, `AT_ENTRY`) and where the loader itself is (`AT_BASE`).
+  The loader then opens the libraries, maps them and links everything,
+  as on Linux. `execve` refuses a program whose loader is missing with
+  `ENOENT`, before the old program is let go.
+- `mmap` of a file gives the process its own copy of that part of the
+  file (a write never reaches the file). Mapping over pages a process
+  already has reuses them, cleared, so a loader's reservations cost no
+  memory twice. `pread64` reads at a position. Every file has its own
+  number (`st_ino`): a loader tells libraries apart by it.
+- `membarrier` is answered as a Linux built without it answers
+  (`ENOSYS`); musl then reaches every thread with a signal instead.
+- Libraries in `/lib` are the system's code, not data: reading or mapping
+  them does not add to what a program's output came from (decision 169).
+
+`shared` greets through the library, checks that the library's start code
+ran before its own, shares a variable with it, finds it again with
+`dlopen` and `dlsym`, is told "not found" for a missing library and a
+missing name, keeps a per-thread number inside the library from two
+threads, and has the shared C library call back into it (`qsort`). In the
+two-world check, the machine's own Linux need not have musl: the loader
+built with it is started directly (`ld-musl-<arch>.so.1 --library-path .
+./shared one two`), which musl supports, and the output must again match
+byte for byte.
+
 ## Next
 
-Dynamic linking (programs that load the C library when they start), files
-in Linux home (a folder in your documents, with history and undo),
+Files in Linux home (a folder in your documents, with history and undo),
 pseudo-terminals in the terminal, a simple network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).

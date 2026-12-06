@@ -1190,6 +1190,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
 /// `linux: <program>> <text>`.
 const LINUX_OUT_MARKER: &str = "linux: ";
 
+/// Linux test programs that share their libraries (milestone 8b, step 2c).
+const SHARED_TESTS: [&str; 1] = ["shared"];
+
 /// The two-world check (decision 166): the Linux test programs Alaya
 /// built are run on this machine too, when it is a Linux machine with the
 /// same processor, with the same arguments and environment; what they
@@ -1218,7 +1221,18 @@ fn two_worlds(arch: Arch, seen: &[(String, String)]) -> Result<(), String> {
             .collect();
         // From their own folder, as in Alaya (where it is /bin): procs
         // starts ./hello.
-        let out = Command::new(dir.join(name))
+        // A program that shares its libraries names its loader as
+        // /lib/ld-musl-<arch>.so.1, which this machine need not have: the
+        // copy built with it is started instead, told where the
+        // libraries are, and loads the program as on any musl system.
+        let mut cmd = if SHARED_TESTS.contains(&name) {
+            let mut c = Command::new(dir.join(format!("ld-musl-{}.so.1", arch.name())));
+            c.args(["--library-path", "."]).arg(format!("./{name}"));
+            c
+        } else {
+            Command::new(dir.join(name))
+        };
+        let out = cmd
             .current_dir(&dir)
             .args(["one", "two"])
             .env_clear()

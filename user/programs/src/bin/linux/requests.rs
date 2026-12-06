@@ -28,6 +28,7 @@ impl World {
         let sys = sys_of(nr);
         let r: i64 = match sys {
             Sys::Read => return self.read(p, a[0], a[1], a[2]),
+            Sys::Pread => self.pread(p, a[0], a[1], a[2], a[3]),
             Sys::Write => return self.write(p, a[0], a[1], a[2]),
             Sys::Readv => return self.vector(p, a[0], a[1], a[2], false),
             Sys::Writev => return self.vector(p, a[0], a[1], a[2], true),
@@ -184,6 +185,13 @@ impl World {
                 self.end_proc(p, exited(a[0]));
                 return Ans::Gone;
             }
+            // membarrier: "make every thread of mine see my writes". This
+            // Linux world answers as a Linux built without it does; C
+            // libraries then do the same with a signal to each thread,
+            // which the world delivers (musl does so when a program
+            // starts its first thread or loads a library with
+            // thread-local storage).
+            Sys::Membarrier => -e::ENOSYS,
             Sys::Unknown(_) => -e::ENOSYS,
         };
         Ans::Now(r)
@@ -209,24 +217,31 @@ impl World {
         want
     }
 
+    /// mmap: fresh memory, or a copy of part of a file (shared libraries
+    /// are loaded so). Each page of a file's mapping is the process's
+    /// own copy: a write to it never reaches the file, as with Linux's
+    /// MAP_PRIVATE (the world's files are not written through memory).
     fn mmap(&mut self, p: usize, a: [u64; 6]) -> i64 {
         const PROT_WRITE: u64 = 2;
         const PROT_EXEC: u64 = 4;
         const MAP_FIXED: u64 = 0x10;
         const MAP_ANONYMOUS: u64 = 0x20;
-        let (hint, len, prot, flags) = (a[0], a[1], a[2], a[3]);
-        if len == 0 || flags & MAP_ANONYMOUS == 0 {
-            return if len == 0 { -e::EINVAL } else { -e::ENODEV };
+        let (hint, len, prot, flags, fd, off) = (a[0], a[1], a[2], a[3], a[4], a[5]);
+        if len == 0 || len > LIMIT || !off.is_multiple_of(PAGE) {
+            return -e::EINVAL;
         }
+        let file = if flags & MAP_ANONYMOUS == 0 {
+            match self.file_of(p, fd) {
+                Ok(f) => Some(f),
+                Err(x) => return x,
+            }
+        } else {
+            None
+        };
         let len = len.next_multiple_of(PAGE);
         let base = if flags & MAP_FIXED != 0 {
             if !hint.is_multiple_of(PAGE) {
                 return -e::EINVAL;
-            }
-            let mut page = hint;
-            while page < hint + len {
-                self.unmap_page(p, page);
-                page += PAGE;
             }
             hint
         } else {
@@ -247,10 +262,19 @@ impl World {
         }
         let mut page = base;
         while page < base + len {
-            if self.map_page(p, page, f).is_err() {
+            if self.fresh_page(p, page, f).is_err() {
                 return -e::ENOMEM;
             }
             page += PAGE;
+        }
+        if let Some((bytes, path)) = file {
+            let b = bytes.get();
+            let from = (off as usize).min(b.len());
+            let n = (b.len() - from).min(len as usize);
+            self.put(p, base, &b[from..from + n]);
+            if n > 0 && crate::files::is_data(&path) {
+                self.proc_mut(p).sources.insert(path);
+            }
         }
         base as i64
     }
@@ -541,8 +565,17 @@ impl World {
                 });
             }
         };
-        if alaya_sys::elf::Elf::parse(image).is_none() {
-            return Ans::Now(-e::EACCES);
+        // Checked before the old program is let go: a broken file, or one
+        // whose loader of shared libraries is missing, is refused here.
+        match alaya_sys::elf::Elf::parse_movable(image) {
+            None => return Ans::Now(-e::EACCES),
+            Some(elf) => {
+                if let Some(ld) = elf.interpreter()
+                    && crate::files::library(ld).is_none()
+                {
+                    return Ans::Now(-e::ENOENT);
+                }
+            }
         }
         let (Some(args), Some(env)) = (self.cstrs(p, argv), self.cstrs(p, envp)) else {
             return Ans::Now(-e::EFAULT);

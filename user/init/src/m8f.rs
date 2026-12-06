@@ -156,4 +156,16 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     pass(
         "a Linux program built on a real C library (musl) runs: formatted printing, memory, sorting, files, threads, the clock and exit handlers",
     );
+
+    // ---- 135. A program that shares its libraries.
+    let (code, printed, requests, unknown, _, sources) = run_linux_all(lx::SHARED);
+    say!("shared: exit {code}, {printed} bytes, {requests} requests, {unknown} unknown");
+    assert!(code == 0, "shared ended with {code}");
+    assert!(unknown == 0, "shared asked for {unknown} unknown things");
+    assert!(printed > 400, "shared printed only {printed} bytes");
+    // Libraries are the system's code, not data its output came from.
+    assert!(sources == 0, "shared's output came from {sources} sources");
+    pass(
+        "a Linux program that shares its libraries starts: musl's loader places it anywhere, loads the C library and a second library from /lib, links them, runs their start code, and finds them again when asked",
+    );
 }

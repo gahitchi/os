@@ -63,6 +63,11 @@ const LIMIT: u64 = 0x80_0000_0000;
 const WINDOW: u64 = 0x3000_0000_0000;
 const STACK_TOP: u64 = 0x7f_ff00_0000;
 const STACK_PAGES: u64 = 32;
+/// Where a movable Linux program is placed (2 MiB aligned, as programs
+/// built for 64 KiB pages need too).
+const PROGRAM_BASE: u64 = 0x55_5540_0000;
+/// Where the program that loads shared libraries is placed.
+const LOADER_BASE: u64 = 0x7f_8000_0000;
 /// Where anonymous memory goes, upwards.
 const MMAP_BASE: u64 = 0x10_0000_0000;
 /// Each process's own memory: 2 MiB, as a power of two.
@@ -303,7 +308,7 @@ fn at(index: u64) -> At {
 }
 
 /// FNV-1a over what a program printed (init compares it).
-fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
+pub fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100_0000_01b3);
@@ -399,6 +404,20 @@ impl World {
             .pages
             .insert(addr, Page { here, there, flags });
         Ok(())
+    }
+
+    /// A page of zeros at `addr` in process `p`, with `flags`: the page
+    /// already there is cleared and reused (a loader of shared libraries
+    /// maps over its own reservations; memory once given is not given
+    /// twice), else a new one.
+    fn fresh_page(&mut self, p: usize, addr: u64, flags: u64) -> Result<(), Error> {
+        if self.proc(p).pages.contains_key(&addr) {
+            if let Some(b) = self.bytes(p, addr, PAGE) {
+                b.fill(0);
+            }
+            return self.protect_page(p, addr, flags);
+        }
+        self.map_page(p, addr, flags)
     }
 
     /// Change what process `p` may do with its page at `addr`, if it has
@@ -568,17 +587,11 @@ impl World {
         self.free.extend(spare);
     }
 
-    /// Load the static ELF program `image` into process `p`'s (fresh)
-    /// memory with its stack; returns (entry, stack pointer).
-    fn load(
-        &mut self,
-        p: usize,
-        image: &[u8],
-        argv: &[String],
-        env: &[String],
-    ) -> Result<(u64, u64), Error> {
-        let elf = Elf::parse(image).ok_or(Error::InvalidArgument)?;
-        // Its program: each page once, with what all its segments need.
+    /// Place the segments of `elf` in process `p`'s memory, moved by
+    /// `bias`. Returns the end of its highest segment and where its
+    /// program headers are (0 if no segment holds them).
+    fn place(&mut self, p: usize, elf: &Elf, bias: u64) -> Result<(u64, u64), Error> {
+        // Each page once, with what all its segments need.
         let mut flags: BTreeMap<u64, u64> = BTreeMap::new();
         let mut top = 0;
         for s in elf.segments() {
@@ -589,26 +602,66 @@ impl World {
             if s.execute {
                 f |= map::EXECUTE;
             }
-            let mut page = s.vaddr & !(PAGE - 1);
-            while page < s.vaddr + s.mem_size {
+            let from = s.vaddr.checked_add(bias).ok_or(Error::InvalidArgument)?;
+            let end = from.checked_add(s.mem_size).ok_or(Error::InvalidArgument)?;
+            if end > LIMIT {
+                return Err(Error::InvalidArgument);
+            }
+            let mut page = from & !(PAGE - 1);
+            while page < end {
                 *flags.entry(page).or_insert(0) |= f;
                 page += PAGE;
             }
-            top = top.max(s.vaddr + s.mem_size);
+            top = top.max(end);
         }
         for (&page, &f) in &flags {
             self.map_page(p, page, f)?;
         }
         let mut phdr = 0;
-        let (phoff, phent, phnum) = elf.headers();
+        let (phoff, _, _) = elf.headers();
         for s in elf.segments() {
             let b = self
-                .bytes(p, s.vaddr, s.file_size as u64)
+                .bytes(p, s.vaddr + bias, s.file_size as u64)
                 .ok_or(Error::NoMemory)?;
             b.copy_from_slice(&elf.bytes[s.offset..s.offset + s.file_size]);
             if phoff >= s.offset && phoff < s.offset + s.file_size {
-                phdr = s.vaddr + (phoff - s.offset) as u64;
+                phdr = s.vaddr + bias + (phoff - s.offset) as u64;
             }
+        }
+        Ok((top, phdr))
+    }
+
+    /// Load the ELF program `image` into process `p`'s (fresh) memory
+    /// with its stack; returns (where it starts, stack pointer).
+    ///
+    /// A movable program (most programs today) is placed at
+    /// [`PROGRAM_BASE`]. A program that shares its libraries names the
+    /// program that loads them (its interpreter, from `/lib`), which is
+    /// placed at [`LOADER_BASE`] and started first: it finds the
+    /// program in memory through the auxiliary vector, loads the
+    /// libraries and then jumps to the program (milestone 8b, step 2c).
+    fn load(
+        &mut self,
+        p: usize,
+        image: &[u8],
+        argv: &[String],
+        env: &[String],
+    ) -> Result<(u64, u64), Error> {
+        let elf = Elf::parse_movable(image).ok_or(Error::InvalidArgument)?;
+        let bias = if elf.movable { PROGRAM_BASE } else { 0 };
+        let (top, phdr) = self.place(p, &elf, bias)?;
+        let (_, phent, phnum) = elf.headers();
+        let mut start = elf.entry + bias;
+        let mut loader = 0;
+        if let Some(path) = elf.interpreter() {
+            let ld = files::library(path).ok_or(Error::InvalidArgument)?;
+            let le = Elf::parse_movable(ld).ok_or(Error::InvalidArgument)?;
+            if !le.movable || le.interpreter().is_some() {
+                return Err(Error::InvalidArgument);
+            }
+            self.place(p, &le, LOADER_BASE)?;
+            loader = LOADER_BASE;
+            start = le.entry + LOADER_BASE;
         }
         let brk = top.next_multiple_of(PAGE);
         {
@@ -649,12 +702,13 @@ impl World {
         let r = [self.random(), self.random()];
         self.put(p, random, &r[0].to_le_bytes());
         self.put(p, random + 8, &r[1].to_le_bytes());
-        let aux: [(u64, u64); 14] = [
+        let aux: [(u64, u64); 15] = [
             (3, phdr),
             (4, phent as u64),
             (5, phnum as u64),
             (6, PAGE),
-            (9, elf.entry),
+            (7, loader),
+            (9, elf.entry + bias),
             (11, 1000),
             (12, 1000),
             (13, 1000),
@@ -680,7 +734,7 @@ impl World {
         for (k, w) in words.iter().enumerate() {
             self.put(p, sp + 8 * k as u64, &w.to_le_bytes());
         }
-        Ok((elf.entry, sp))
+        Ok((start, sp))
     }
 
     pub fn random(&mut self) -> u64 {

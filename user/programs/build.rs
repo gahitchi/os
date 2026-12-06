@@ -55,6 +55,77 @@ fn linux_tests(dir: &str) {
         let _ = fs::copy(&elf, copies.join(name));
     }
     libc_tests(&cc, &arch, &linux, &out, &copies);
+    shared_tests(&cc, &arch, &linux, &out, &copies);
+}
+
+/// The shared libraries the Linux world shows in `/lib`, and the test
+/// program `shared` that uses them (milestone 8b, step 2c): a movable
+/// program that names musl's loader and needs `libgreet.so` and
+/// `libc.so`. Without `ALAYA_MUSL` all are empty files.
+fn shared_tests(cc: &str, arch: &str, linux: &Path, out: &Path, copies: &Path) {
+    let libc = out.join("linux-lib-libc.so");
+    let greet = out.join("linux-lib-libgreet.so");
+    let prog = out.join("linux-shared");
+    let Some(musl) = env::var_os("ALAYA_MUSL").map(PathBuf::from) else {
+        for f in [&libc, &greet, &prog] {
+            fs::write(f, []).unwrap();
+        }
+        return;
+    };
+    let lib = musl.join("lib");
+    fs::copy(lib.join("libc.so"), &libc).expect("musl's libc.so");
+    let tests = linux.join("tests");
+    let common = |cmd: &mut Command| {
+        cmd.arg(format!("--target={arch}-linux-musl"))
+            .arg("-nostdinc")
+            .arg("-isystem")
+            .arg(musl.join("include"))
+            .arg("-I")
+            .arg(&tests)
+            .args([
+                "-nostdlib",
+                "-O2",
+                "-Wall",
+                "-Werror",
+                "-fuse-ld=lld",
+                "-Wl,--build-id=none",
+                "-Wl,--strip-all",
+                "-Wl,-z,max-page-size=4096",
+            ]);
+    };
+    let run = |cmd: &mut Command, what: &str| {
+        let status = cmd
+            .status()
+            .unwrap_or_else(|e| panic!("{cc} (clang and lld build the Linux tests): {e}"));
+        assert!(status.success(), "{cc} failed on {what}");
+    };
+    let mut c = Command::new(cc);
+    common(&mut c);
+    c.args(["-fPIC", "-shared", "-Wl,-soname,libgreet.so", "-o"])
+        .arg(&greet)
+        .arg(tests.join("greet.c"))
+        .arg("-L")
+        .arg(&lib)
+        .arg("-lc");
+    run(&mut c, "libgreet.so");
+    let mut c = Command::new(cc);
+    common(&mut c);
+    c.args(["-fPIE", "-pie"])
+        .arg(format!("-Wl,--dynamic-linker=/lib/ld-musl-{arch}.so.1"))
+        .arg("-o")
+        .arg(&prog)
+        .arg(lib.join("Scrt1.o"))
+        .arg(lib.join("crti.o"))
+        .arg(tests.join("shared.c"))
+        .arg(&greet)
+        .arg("-L")
+        .arg(&lib)
+        .arg("-lc")
+        .arg(lib.join("crtn.o"));
+    run(&mut c, "the Linux test shared");
+    let _ = fs::copy(&prog, copies.join("shared"));
+    let _ = fs::copy(&greet, copies.join("libgreet.so"));
+    let _ = fs::copy(&libc, copies.join(format!("ld-musl-{arch}.so.1")));
 }
 
 /// Linux test programs built on a real C library (milestone 8b, step

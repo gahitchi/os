@@ -1620,6 +1620,9 @@ pub mod linux {
     pub const SIGNALS: u64 = 5;
     /// Built on a real C library, musl (milestone 8b, step 2b).
     pub const LIBC: u64 = 6;
+    /// Movable, and sharing its libraries (musl's `libc.so` and
+    /// `libgreet.so`) through musl's loader (milestone 8b, step 2c).
+    pub const SHARED: u64 = 7;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];
