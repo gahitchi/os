@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only WITH AdditionRef-Alaya-system-library-exception
-//! Reading static ELF executables, to start programs.
+//! Reading ELF executables, to start programs: Alaya's own (static, at
+//! fixed addresses) and, for the Linux world, movable ones (position
+//! independent programs and shared libraries) and the name of the
+//! program that loads a program's shared libraries.
 
 /// A loadable segment.
 #[derive(Clone, Copy, Debug)]
@@ -20,13 +23,27 @@ pub struct Elf<'a> {
     phoff: usize,
     phentsize: usize,
     phnum: usize,
+    /// It can be placed anywhere (`ET_DYN`): every address in it is
+    /// relative to where it is put.
+    pub movable: bool,
 }
 
 /// Highest address a program may use.
 const USER_END: u64 = 0x0000_7fff_ffff_f000;
 
 impl<'a> Elf<'a> {
+    /// A static program at fixed addresses.
     pub fn parse(bytes: &'a [u8]) -> Option<Elf<'a>> {
+        Self::parse_with(bytes, false)
+    }
+
+    /// A program or shared library that may also be movable (for the
+    /// Linux world, which places it).
+    pub fn parse_movable(bytes: &'a [u8]) -> Option<Elf<'a>> {
+        Self::parse_with(bytes, true)
+    }
+
+    fn parse_with(bytes: &'a [u8], movable_ok: bool) -> Option<Elf<'a>> {
         if bytes.len() < 64 || bytes[..4] != *b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
             return None;
         }
@@ -36,6 +53,7 @@ impl<'a> Elf<'a> {
             phoff: u64_at(bytes, 32)? as usize,
             phentsize: u16_at(bytes, 54)? as usize,
             phnum: u16_at(bytes, 56)? as usize,
+            movable: movable_ok && u16_at(bytes, 16)? == 3,
         };
         if u16_at(bytes, 18)? != crate::arch::ELF_MACHINE || e.phentsize < 56 {
             return None;
@@ -64,7 +82,7 @@ impl<'a> Elf<'a> {
             execute: flags & 1 != 0,
         };
         let end = s.vaddr.checked_add(s.mem_size)?;
-        if s.vaddr < 4096
+        if (s.vaddr < 4096 && !self.movable)
             || end > USER_END
             || s.file_size as u64 > s.mem_size
             || s.offset.checked_add(s.file_size)? > b.len()
@@ -78,6 +96,24 @@ impl<'a> Elf<'a> {
     /// (a Linux program is told where they are in its memory).
     pub fn headers(&self) -> (usize, usize, usize) {
         (self.phoff, self.phentsize, self.phnum)
+    }
+
+    /// The program that loads this one's shared libraries (`PT_INTERP`),
+    /// such as `/lib/ld-musl-x86_64.so.1`, if it names one.
+    pub fn interpreter(&self) -> Option<&'a str> {
+        let b = self.bytes;
+        for i in 0..self.phnum {
+            let ph = self.phoff.checked_add(i.checked_mul(self.phentsize)?)?;
+            if u32_at(b, ph)? != 3 {
+                continue;
+            }
+            let at = u64_at(b, ph + 8)? as usize;
+            let len = u64_at(b, ph + 32)? as usize;
+            let name = b.get(at..at.checked_add(len)?)?;
+            let name = name.strip_suffix(&[0]).unwrap_or(name);
+            return core::str::from_utf8(name).ok();
+        }
+        None
     }
 
     pub fn segments(&self) -> impl Iterator<Item = Segment> + '_ {

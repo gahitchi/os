@@ -31,9 +31,46 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 7] = tests!(
-    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc"
+pub const TESTS: [Test; 8] = tests!(
+    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared"
 );
+
+/// The shared libraries in `/lib` (milestone 8b, step 2c): musl's C
+/// library, which is also the program that loads shared libraries
+/// (under the name Linux programs built with musl ask for), and a small
+/// library of Alaya's own that the test program `shared` uses.
+macro_rules! libs {
+    ($($name:expr => $file:literal),*) => {
+        [$(Test {
+            name: $name,
+            image: include_bytes!(concat!(env!("OUT_DIR"), "/linux-lib-", $file)),
+        }),*]
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+const LOADER: &str = "ld-musl-x86_64.so.1";
+#[cfg(target_arch = "aarch64")]
+const LOADER: &str = "ld-musl-aarch64.so.1";
+
+pub const LIBS: [Test; 3] = libs!(
+    LOADER => "libc.so", "libc.so" => "libc.so", "libgreet.so" => "libgreet.so"
+);
+
+/// The library file at `path` (`/lib/...`).
+pub fn library(path: &str) -> Option<&'static [u8]> {
+    let name = path.strip_prefix("/lib/")?;
+    LIBS.iter()
+        .find(|t| t.name == name && !t.image.is_empty())
+        .map(|t| t.image)
+}
+
+/// Whether what a program reads from `path` is data that travels with
+/// what it writes (decision 169). Descriptions of processes and the
+/// system's own libraries are not.
+pub fn is_data(path: &str) -> bool {
+    !path.starts_with("/proc/") && !path.starts_with("/lib/")
+}
 
 /// The program file named `name` in `/bin`.
 pub fn program(name: &str) -> Option<&'static [u8]> {
@@ -57,7 +94,7 @@ pub enum Bytes {
 }
 
 impl Bytes {
-    fn get(&self) -> &[u8] {
+    pub fn get(&self) -> &[u8] {
         match self {
             Bytes::Static(b) => b,
             Bytes::Owned(v) => v,
@@ -308,6 +345,15 @@ impl World {
                 None => Err(-e::ENOENT),
             };
         }
+        if path.starts_with("/lib/") {
+            return match library(path) {
+                Some(b) => Ok(Node::File {
+                    bytes: Bytes::Static(b),
+                    path: String::from(path),
+                }),
+                None => Err(-e::ENOENT),
+            };
+        }
         if let Some(rest) = path.strip_prefix("/proc/") {
             let (who, what) = rest.split_once('/').ok_or(-e::ENOENT)?;
             let q = self.proc_named(p, who).ok_or(-e::ENOENT)?;
@@ -350,7 +396,7 @@ impl World {
                 path: String::from(path),
             });
         }
-        if matches!(path, "/" | "/bin" | "/proc" | "/dev" | "/home") {
+        if matches!(path, "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/home") {
             return Err(-e::EACCES);
         }
         Err(-e::ENOENT)
@@ -400,7 +446,7 @@ impl World {
                 dst[..n].copy_from_slice(&b[at..at + n]);
                 f.pos += n as u64;
                 let path = path.clone();
-                if n > 0 && !path.starts_with("/proc/") {
+                if n > 0 && is_data(&path) {
                     self.proc_mut(p).sources.insert(path);
                 }
                 Ans::Now(n as i64)
@@ -432,6 +478,40 @@ impl World {
     }
 
     /// Write `len` bytes from `buf` to `fd`.
+    /// pread64: read a file at a position, leaving its own position as it
+    /// is (a loader of shared libraries reads their headers so).
+    pub fn pread(&mut self, p: usize, fd: u64, buf: u64, len: u64, at: u64) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        let len = len.min(1 << 20);
+        let Some(dst) = self.bytes(p, buf, len) else {
+            return -e::EFAULT;
+        };
+        let Node::File { bytes, path } = &self.files.open[&o].node else {
+            return -e::ESPIPE;
+        };
+        let b = bytes.get();
+        let from = (at as usize).min(b.len());
+        let n = (b.len() - from).min(dst.len());
+        dst[..n].copy_from_slice(&b[from..from + n]);
+        let path = path.clone();
+        if n > 0 && is_data(&path) {
+            self.proc_mut(p).sources.insert(path);
+        }
+        n as i64
+    }
+
+    /// The bytes and path of the file open as `fd` in process `p` (for
+    /// mmap of a file).
+    pub fn file_of(&self, p: usize, fd: u64) -> Result<(Bytes, String), i64> {
+        let o = self.ofd(p, fd).ok_or(-e::EBADF)?;
+        match &self.files.open[&o].node {
+            Node::File { bytes, path } => Ok((bytes.clone(), path.clone())),
+            _ => Err(-e::ENODEV),
+        }
+    }
+
     pub fn write(&mut self, p: usize, fd: u64, buf: u64, len: u64) -> Ans {
         let Some(o) = self.ofd(p, fd) else {
             return Ans::Now(-e::EBADF);
@@ -637,7 +717,7 @@ impl World {
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
             Node::File { bytes, path } => (
                 S_IFREG
-                    | if path.starts_with("/bin/") {
+                    | if path.starts_with("/bin/") || path.starts_with("/lib/") {
                         0o755
                     } else {
                         0o444
@@ -646,7 +726,16 @@ impl World {
                 1,
             ),
         };
+        // Each file its own number (st_ino): a loader of shared
+        // libraries tells libraries apart by it.
+        let ino = match node {
+            Node::File { path, .. } => crate::fnv(0xcbf2_9ce4_8422_2325, path.as_bytes()) | 1,
+            Node::PipeRead(id) | Node::PipeWrite(id) => *id + 2,
+            _ => 1,
+        };
         let mut st = alloc::vec![0u8; size];
+        st[0..8].copy_from_slice(&1u64.to_le_bytes());
+        st[8..16].copy_from_slice(&ino.to_le_bytes());
         st[o_mode..o_mode + 4].copy_from_slice(&mode.to_le_bytes());
         st[o_size..o_size + 8].copy_from_slice(&len.to_le_bytes());
         st[o_blksize..o_blksize + 4].copy_from_slice(&4096u32.to_le_bytes());
@@ -671,7 +760,10 @@ impl World {
             return self.fstat(p, dirfd, buf);
         }
         let full = self.full_path(p, &path);
-        if matches!(full.as_str(), "/" | "/bin" | "/proc" | "/dev" | "/home") {
+        if matches!(
+            full.as_str(),
+            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/home"
+        ) {
             let mut st = alloc::vec![0u8; crate::calls::STAT.0];
             let o = crate::calls::STAT.1;
             st[o..o + 4].copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());

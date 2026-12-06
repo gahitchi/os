@@ -8,6 +8,7 @@
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // some are PC only
 pub enum Sys {
     Read,
+    Pread,
     Write,
     Readv,
     Writev,
@@ -51,6 +52,7 @@ pub enum Sys {
     ClockNanosleep,
     SchedYield,
     Getrandom,
+    Membarrier,
     SigAction,
     SigProcMask,
     SigReturn,
@@ -86,6 +88,7 @@ pub fn sys_of(nr: u64) -> Sys {
         14 => Sys::SigProcMask,
         15 => Sys::SigReturn,
         16 => Sys::Ioctl,
+        17 => Sys::Pread,
         19 => Sys::Readv,
         20 => Sys::Writev,
         21 => Sys::Access,
@@ -131,6 +134,7 @@ pub fn sys_of(nr: u64) -> Sys {
         292 => Sys::Dup3,
         293 => Sys::Pipe2,
         318 => Sys::Getrandom,
+        324 => Sys::Membarrier,
         n => Sys::Unknown(n),
     }
 }
@@ -153,6 +157,7 @@ pub fn sys_of(nr: u64) -> Sys {
         64 => Sys::Write,
         65 => Sys::Readv,
         66 => Sys::Writev,
+        67 => Sys::Pread,
         78 => Sys::Readlinkat,
         79 => Sys::Newfstatat,
         80 => Sys::Fstat,
@@ -189,6 +194,7 @@ pub fn sys_of(nr: u64) -> Sys {
         233 => Sys::Madvise,
         260 => Sys::Wait4,
         278 => Sys::Getrandom,
+        283 => Sys::Membarrier,
         n => Sys::Unknown(n),
     }
 }
