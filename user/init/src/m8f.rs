@@ -5,14 +5,16 @@
 
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
-use alaya_programs::desktop::role;
+use alaya_programs::desktop::{self as dk, role};
+use alaya_programs::files as fs;
 use alaya_programs::linux as lx;
 use alaya_sys::abi::rights;
 use alaya_sys::{Caps, Kind, Msg, say};
 
 use crate::m3::Kit;
 use crate::m6::sc;
-use crate::m6b::Session;
+use crate::m6b::{Session, ask};
+use crate::m8d::{log_ends, log_has};
 
 static WORLD_EP: AtomicU64 = AtomicU64::new(0);
 static WORLD_SCS: [AtomicU64; lx::SCS as usize] = [const { AtomicU64::new(0) }; lx::SCS as usize];
@@ -40,6 +42,19 @@ pub(crate) fn world_handles(k: &mut Kit) -> (u64, [u64; lx::SCS as usize]) {
 }
 
 static WORLD_SCS_EP: AtomicU64 = AtomicU64::new(0);
+static TERMINAL_EP: AtomicU64 = AtomicU64::new(0);
+
+/// The terminal app's way into the Linux world (milestone 8b, step 3b):
+/// the world's endpoint with the terminal's badge, made once.
+pub(crate) fn terminal_handle(k: &mut Kit) -> u64 {
+    if TERMINAL_EP.load(SeqCst) == 0 {
+        let (ep, _) = world_handles(k);
+        let t = k.slot();
+        alaya_sys::mint(k.at(t), k.at(ep), rights::ALL, lx::TERMINAL_BADGE).unwrap();
+        TERMINAL_EP.store(t, SeqCst);
+    }
+    TERMINAL_EP.load(SeqCst)
+}
 
 /// Ask the Linux world to run test program `which`; wait for it to end.
 /// Returns (exit code, bytes printed, requests, unknown requests).
@@ -178,5 +193,59 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     assert!(left == 0, "{left} processes outlived pty");
     pass(
         "a Linux program drives a terminal pair: line editing, echo, Ctrl+D, Ctrl+C reaching only the program in front, raw mode, window size, waiting on typing, a closed window",
+    );
+    // ---- 137. The terminal runs Linux programs (milestone 8b, step 3b).
+    let slow = 30_000;
+    let person = x.session()[2];
+    let term = x.files_as(person, fs::app_id(role::TERMINAL));
+    x.start_app(role::TERMINAL);
+    let w = x.wait_window(role::TERMINAL);
+    ask(x.ep, dk::RAISE, &[w]);
+    assert!(
+        x.keys(
+            "linux ask{enter}",
+            || log_ends(&term, "What is your name? "),
+            slow
+        ),
+        "the terminal did not show ask's question"
+    );
+    assert!(
+        log_has(&term, "This is a terminal, ") && !log_has(&term, " 0 columns"),
+        "ask did not find itself in a terminal with a size"
+    );
+    // Typing goes through the line editor: Backspace takes back a letter.
+    assert!(
+        x.keys(
+            "Alayx{backspace}a{enter}",
+            || log_has(&term, "Hello, Alaya.\n"),
+            slow
+        ),
+        "ask did not greet Alaya"
+    );
+    // Ctrl+C reaches the program in front, and only it.
+    assert!(
+        x.keys("{ctrl+c}", || log_ends(&term, "[exit 130]\n"), slow),
+        "Ctrl+C did not stop ask"
+    );
+    // The terminal is the terminal's again; a name that is no tool runs
+    // the Linux program of that name.
+    assert!(
+        x.keys(
+            "ask{enter}",
+            || log_ends(&term, "What is your name? "),
+            slow
+        ),
+        "ask did not start a second time"
+    );
+    assert!(
+        x.keys(
+            "Sam{enter}four{enter}",
+            || log_ends(&term, "You wrote 4 letters. Goodbye.\n[exit 0]\n"),
+            slow
+        ),
+        "ask did not finish its second run"
+    );
+    pass(
+        "the terminal runs Linux programs in a terminal pair: they see its size, typing goes through the line editor, Ctrl+C stops only the program, and the terminal is its own again after",
     );
 }

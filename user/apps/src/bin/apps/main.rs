@@ -35,11 +35,12 @@ fn main(info: &'static StartInfo) -> ! {
     let mut mem = Mem::new(info);
     alaya_sys::heap::init(&mut mem, 4).expect("heap");
     let ntfn = start::FIRST_GIVEN + dk::APP_G_NTFN;
-    // About once a second; for the game, about twenty times.
-    let every = if info.args[dk::ARG_ROLE] == role::GAME {
-        5
-    } else {
-        100
+    // About once a second; for the game, about twenty times; for the
+    // terminal, about thirty (a Linux program's output shows at once).
+    let every = match info.args[dk::ARG_ROLE] {
+        role::GAME => 5,
+        role::TERMINAL => 3,
+        _ => 100,
     };
     rt::start_clock(&mut mem, ntfn, CLOCK_BIT, every, info.priority).expect("clock");
     let store = Store::new(start::FIRST_GIVEN + dk::APP_G_STORE);

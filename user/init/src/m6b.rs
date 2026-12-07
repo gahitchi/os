@@ -471,6 +471,12 @@ impl<'a> Session<'a> {
             given[4..].copy_from_slice(&scs);
             n_given = given.len();
         }
+        // The terminal may ask the Linux world to run Linux programs in
+        // its window (milestone 8b, step 3b).
+        if r == role::TERMINAL {
+            given[3] = crate::m8f::terminal_handle(&mut self.s.k);
+            n_given = 4;
+        }
         given[2] = if files { a.store } else { program::NOTHING };
         if let Some(x) = &ready {
             let n = x.name.iter().position(|&c| c == 0).unwrap_or(32);

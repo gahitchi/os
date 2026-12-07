@@ -31,8 +31,8 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 9] = tests!(
-    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty"
+pub const TESTS: [Test; 10] = tests!(
+    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask"
 );
 
 /// The shared libraries in `/lib` (milestone 8b, step 2c): musl's C

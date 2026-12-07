@@ -102,7 +102,7 @@ const INPUT_SIZE: usize = 4096;
 /// Bytes waiting for the window to read.
 const OUTPUT_SIZE: usize = 16 * 1024;
 /// Terminal pairs at once.
-const PTYS: u32 = 64;
+pub const PTYS: u32 = 64;
 
 /// `struct termios` as Linux's own requests pass it (36 bytes).
 #[derive(Clone, Copy)]
@@ -227,6 +227,28 @@ impl Pty {
             sid: 0,
             sources: BTreeSet::new(),
         }
+    }
+
+    /// Typing from a window the world holds for Alaya's terminal app
+    /// (milestone 8b, step 3b): as [`Pty::type_in`].
+    pub fn type_keys(&mut self, keys: &[u8], sigs: &mut Vec<u64>) -> usize {
+        self.type_in(keys, sigs)
+    }
+
+    /// Up to `max` bytes of what the window has to show.
+    pub fn take_out(&mut self, max: usize) -> Vec<u8> {
+        let n = self.out.len().min(max);
+        self.out.drain(..n).collect()
+    }
+
+    /// The window is now `cols` by `rows`: whether that changed.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> bool {
+        let mut b = [0u8; 8];
+        b[..2].copy_from_slice(&rows.to_le_bytes());
+        b[2..4].copy_from_slice(&cols.to_le_bytes());
+        let changed = self.size != b;
+        self.size = b;
+        changed
     }
 
     fn canon(&self) -> bool {
