@@ -1604,6 +1604,9 @@ pub mod linux {
     pub const G_SCS: u64 = 4;
     /// Linux threads at once (all processes together).
     pub const SCS: u64 = 12;
+    /// After them: its channel to the network ([`super::net`]), with its
+    /// transfer pages at [`super::net::CLIENT_XFER`].
+    pub const G_NET: u64 = G_SCS + SCS;
     /// Run a Linux test program: word 0 = which ([`HELLO`]...). The answer
     /// comes when it ends: [`DONE`], words = exit code (128 + 11 after a
     /// crash), bytes printed, a hash of them (FNV-1a), requests made,
@@ -1686,5 +1689,107 @@ pub mod linux {
             w[k / 8] |= u64::from(x) << (8 * (k % 8));
         }
         w
+    }
+}
+
+/// Alaya's network (milestone 8b, step 4): one program, `network`, owns
+/// the network card and speaks the internet's protocols (addresses, ARP,
+/// IPv4, ICMP, UDP, DHCP, TCP). Programs reach it through its endpoint,
+/// each with its own badge (a channel) and its own transfer pages, which
+/// both sides see; every call answers at once (nothing waits inside the
+/// network program), so a caller asks [`STATUS`] again to wait.
+pub mod net {
+    /// Given handles: its endpoint, the card's I/O space, its interrupt,
+    /// the PCI configuration page, then the card's register pages.
+    pub const G_ENDPOINT: u64 = 0;
+    pub const G_IO: u64 = 1;
+    pub const G_IRQ: u64 = 2;
+    pub const G_CONFIG: u64 = 3;
+    pub const G_DEV: u64 = 4;
+    /// Args: the card's PCI function, its register page count, then the
+    /// page codes ([`super::driver::bar_code`]).
+    pub const ARG_BDF: usize = 0;
+    pub const ARG_DEV_PAGES: usize = 1;
+    pub const ARG_DEV_CODES: usize = 2;
+
+    /// Channels: badge = channel + 1. Alaya's own checks, then the Linux
+    /// world.
+    pub const CHANNELS: u64 = 4;
+    pub const CH_ALAYA: u64 = 0;
+    pub const CH_LINUX: u64 = 1;
+    /// Transfer pages per channel, where the network program sees them.
+    pub const XFER_PAGES: u64 = 16;
+    pub const XFER_BYTES: usize = (XFER_PAGES * 4096) as usize;
+    pub const XFER: u64 = 0x6400_0000_0000;
+    /// Where a client sees its own transfer pages.
+    pub const CLIENT_XFER: u64 = 0x6500_0000_0000;
+
+    /// What the network knows: answer words = state ([`UP`] once it has
+    /// an address), its address, the network's size in bits, the
+    /// router, the names server (address | port << 32), the card's
+    /// address (6 bytes).
+    pub const INFO: u64 = 1;
+    /// Open a socket: words = kind ([`TCP`], [`UDP`], [`PING`]), the
+    /// other side's address and port (0 for a UDP socket that sends to
+    /// many), the local port (0: any). TCP starts connecting; PING sends
+    /// one echo request. Answer: [`OK`] and the socket, or an error.
+    pub const OPEN: u64 = 2;
+    /// Send word 1 bytes from the transfer pages on socket word 0; UDP
+    /// to address word 2 and port word 3 when not 0. Answer: [`OK`] and
+    /// how many bytes were taken (TCP may take fewer, then 0 while its
+    /// buffer is full).
+    pub const SEND: u64 = 3;
+    /// Take up to word 1 bytes from socket word 0 into the transfer
+    /// pages. Answer: [`OK`], how many (UDP: one datagram), the sender's
+    /// address and port. 0 bytes and state [`CLOSED`] in [`STATUS`]: the
+    /// other side finished.
+    pub const RECV: u64 = 4;
+    /// Socket word 0: answer [`OK`], its state, bytes waiting, room to
+    /// send, the error that ended it (0 or one of the errors below), the
+    /// local port | the other side's port << 16, and the other side's
+    /// address.
+    pub const STATUS: u64 = 5;
+    /// Close socket word 0 (TCP: finish sending, then end politely).
+    pub const CLOSE: u64 = 6;
+    /// TCP: no more sending on socket word 0 (word 1 = 1), the other side
+    /// is told.
+    pub const SHUTDOWN: u64 = 7;
+    /// Test only, from Alaya's channel: send name questions to address
+    /// word 0, port word 1 instead of the one the network gave.
+    pub const SET_NAMES: u64 = 8;
+
+    pub const TCP: u64 = 1;
+    pub const UDP: u64 = 2;
+    pub const PING: u64 = 3;
+
+    /// Network states.
+    pub const DOWN: u64 = 0;
+    pub const ASKING: u64 = 1;
+    pub const UP: u64 = 2;
+
+    /// Socket states.
+    pub const CONNECTING: u64 = 1;
+    pub const OPEN_STATE: u64 = 2;
+    /// We finished sending; the other side may still send.
+    pub const SENT_ALL: u64 = 3;
+    /// The other side finished sending; we may still send.
+    pub const PEER_DONE: u64 = 4;
+    pub const CLOSED: u64 = 5;
+
+    /// Answers.
+    pub const OK: u64 = 0;
+    pub const BAD: u64 = 1;
+    pub const NO_SOCKET: u64 = 2;
+    pub const TOO_MANY: u64 = 3;
+    pub const NOT_UP: u64 = 4;
+    /// Errors that end a socket.
+    pub const REFUSED: u64 = 10;
+    pub const RESET: u64 = 11;
+    pub const TIMED_OUT: u64 = 12;
+    pub const UNREACHABLE: u64 = 13;
+
+    /// An IPv4 address as a word: a.b.c.d = a << 24 | b << 16 | c << 8 | d.
+    pub const fn ip(a: u8, b: u8, c: u8, d: u8) -> u64 {
+        (a as u64) << 24 | (b as u64) << 16 | (c as u64) << 8 | d as u64
     }
 }

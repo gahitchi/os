@@ -463,13 +463,23 @@ impl<'a> Session<'a> {
         };
         // The Linux world also gets its endpoint and a scheduling context
         // for each Linux program it may run at once (milestone 8b).
-        let mut given = [0; 4 + lx::SCS as usize];
+        let mut given = [0; 5 + lx::SCS as usize];
         given[..3].copy_from_slice(&[a.desktop, a.ntfn, program::NOTHING]);
         let mut n_given = 3;
         if r == role::LINUX {
             let (ep, scs) = crate::m8f::world_handles(&mut self.s.k);
             given[3] = ep;
-            given[4..].copy_from_slice(&scs);
+            given[4..4 + scs.len()].copy_from_slice(&scs);
+            // Its channel to the network (milestone 8b, step 4).
+            let (net, pages) = crate::m8n::linux_handles(&mut self.s.k);
+            given[lx::G_NET as usize] = net;
+            for (i, &p) in pages.iter().enumerate() {
+                shared.push((
+                    p,
+                    alaya_programs::net::CLIENT_XFER + i as u64 * 4096,
+                    map::WRITE,
+                ));
+            }
             n_given = given.len();
         }
         // The terminal may ask the Linux world to run Linux programs in
@@ -1129,6 +1139,7 @@ pub(crate) fn run<'a>(
     crate::m8d::run(&mut x, pass);
     crate::m8e::run(&mut x, pass);
     crate::m8f::run(&mut x, pass);
+    crate::m8n::run(&mut x, pass);
     x
 }
 

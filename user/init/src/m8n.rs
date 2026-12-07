@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Milestone 8b, step 4: the network (decision 180).
+//!
+//! The first program, as device manager, finds the network card, locks it
+//! to its own memory and starts the `network` program with it. Programs
+//! reach the network through channels: Alaya's own (these checks) and the
+//! Linux world's, each with its own transfer pages.
+//!
+//! The test machine (`cargo xtask test`) runs a small test internet next
+//! to Alaya, on its own loopback, which QEMU's network reaches as
+//! 10.0.2.2: a TCP service that answers each line, and a names server
+//! that knows one name. Nothing leaves the test machine. Without it (the
+//! phone script) the conversation part is skipped and said so.
+
+use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+use alaya_programs::driver::bar_page;
+use alaya_programs::net as n;
+use alaya_sys::abi::{map, rights};
+use alaya_sys::program::{self, Parent, Slots, Spec};
+use alaya_sys::{Caps, Kind, Msg};
+
+use crate::m3::{Kit, sleep_ms, sleep_until};
+use crate::m4b::{bar_address, cfg8, cfg16, map_config, module, unmap_config, virtio_pages};
+use crate::m6::{SCRATCH, carve, sc};
+use crate::m6b::Session;
+use crate::say;
+
+/// Where the first program sees its own channel's transfer pages.
+const MY_XFER: u64 = 0x3800_0000_0000;
+const NET_PRIORITY: u64 = 160;
+const VIRTIO_NET: u16 = 0x1041;
+/// The test internet's ports on the test machine (keep in sync with
+/// `xtask/src/testnet.rs`).
+pub(crate) const HOST: u64 = n::ip(10, 0, 2, 2);
+pub(crate) const LINES_PORT: u64 = 47_001;
+pub(crate) const NAMES_PORT: u64 = 47_053;
+
+static EP: AtomicU64 = AtomicU64::new(0);
+static CHANNEL: [AtomicU64; n::CHANNELS as usize] =
+    [const { AtomicU64::new(0) }; n::CHANNELS as usize];
+static XFER: [AtomicU64; (n::CHANNELS * n::XFER_PAGES) as usize] =
+    [const { AtomicU64::new(0) }; (n::CHANNELS * n::XFER_PAGES) as usize];
+
+/// The network's endpoint, a badged handle per channel and every
+/// channel's transfer pages, made once (the Linux world gets its channel
+/// when it starts, maybe before the network does).
+fn ensure(k: &mut Kit) {
+    if EP.load(SeqCst) != 0 {
+        return;
+    }
+    let ep = k.make(Kind::Endpoint, 0);
+    EP.store(ep, SeqCst);
+    for (c, h) in CHANNEL.iter().enumerate() {
+        let b = k.slot();
+        alaya_sys::mint(k.at(b), k.at(ep), rights::ALL, c as u64 + 1).unwrap();
+        h.store(b, SeqCst);
+    }
+    for (i, p) in XFER.iter().enumerate() {
+        let i = i as u64;
+        let h = if i / n::XFER_PAGES == n::CH_ALAYA {
+            k.page_at(
+                k.info.space,
+                MY_XFER + (i % n::XFER_PAGES) * 4096,
+                map::WRITE,
+            )
+        } else {
+            k.make(Kind::Page, 12)
+        };
+        p.store(h, SeqCst);
+    }
+}
+
+/// The Linux world's handle to the network and its transfer pages, to
+/// map at [`n::CLIENT_XFER`].
+pub(crate) fn linux_handles(k: &mut Kit) -> (u64, [u64; n::XFER_PAGES as usize]) {
+    ensure(k);
+    let mut pages = [0; n::XFER_PAGES as usize];
+    for (i, p) in pages.iter_mut().enumerate() {
+        *p = XFER[(n::CH_LINUX * n::XFER_PAGES) as usize + i].load(SeqCst);
+    }
+    (CHANNEL[n::CH_LINUX as usize].load(SeqCst), pages)
+}
+
+/// Find the network card and start the network program with it; false
+/// when there is no card.
+fn start(k: &mut Kit, big: u64) -> bool {
+    let info = k.info;
+    let mut card = None;
+    let bus = info.ecam_bus_start as u16;
+    'scan: for dev in 0..32u16 {
+        for func in 0..8u16 {
+            let bdf = bus << 8 | dev << 3 | func;
+            let h = map_config(k, info.ecam_base, bdf);
+            let (vendor, device) = (cfg16(0), cfg16(2));
+            let multi = cfg8(0x0e) & 0x80 != 0;
+            unmap_config(k, h);
+            if vendor == 0x1af4 && device == VIRTIO_NET {
+                card = Some(bdf);
+                break 'scan;
+            }
+            if vendor == 0xffff || (func == 0 && !multi) {
+                break;
+            }
+        }
+    }
+    let Some(bdf) = card else {
+        return false;
+    };
+    ensure(k);
+    let cfg = map_config(k, info.ecam_base, bdf);
+    let mut codes = [0u64; 12];
+    let ncodes = virtio_pages(&mut codes);
+    let mut bars = [0u64; 6];
+    for (i, b) in bars.iter_mut().enumerate() {
+        *b = bar_address(i as u64);
+    }
+    alaya_sys::page_unmap(cfg).unwrap();
+    let mut shared = [(0u64, 0u64, 0u64); 13 + (n::CHANNELS * n::XFER_PAGES) as usize];
+    let mut ns = 0;
+    let mut args = [0u64; 16];
+    args[n::ARG_BDF] = u64::from(bdf);
+    args[n::ARG_DEV_PAGES] = ncodes as u64;
+    let mut given = [0u64; 4 + 12];
+    for i in 0..ncodes {
+        let (bar, page) = (codes[i] >> 16, codes[i] & 0xffff);
+        let h = k.slot();
+        alaya_sys::device_page(
+            info.device_control,
+            bars[bar as usize] + page * 4096,
+            12,
+            k.at(h),
+        )
+        .unwrap();
+        shared[ns] = (h, bar_page(bar, page), map::WRITE);
+        ns += 1;
+        given[n::G_DEV as usize + i] = h;
+        args[n::ARG_DEV_CODES + i] = codes[i];
+    }
+    shared[ns] = (cfg, alaya_programs::driver::CONFIG_PAGE, map::WRITE);
+    ns += 1;
+    for (i, p) in XFER.iter().enumerate() {
+        shared[ns] = (p.load(SeqCst), n::XFER + i as u64 * 4096, map::WRITE);
+        ns += 1;
+    }
+    let io = k.make(Kind::IoSpace, 13);
+    let pool = k.make(Kind::Untyped, 16);
+    alaya_sys::iospace_assign(io, pool).unwrap();
+    alaya_sys::device_bind(info.device_control, io, bdf).unwrap();
+    let irq = k.slot();
+    alaya_sys::irq_get(info.irq_control, 0, k.at(irq)).unwrap();
+    given[n::G_ENDPOINT as usize] = EP.load(SeqCst);
+    given[n::G_IO as usize] = io;
+    given[n::G_IRQ as usize] = irq;
+    given[n::G_CONFIG as usize] = cfg;
+    let ut = carve(k, big, 24, "16 MiB for the network");
+    let own = sc(k, 1000, 1000);
+    let clock = sc(k, 50, 10_000);
+    let mut parent = Parent {
+        space: info.space,
+        scratch: SCRATCH,
+        slots: Slots {
+            table: info.table,
+            next: k.next,
+            end: 1 << info.table_bits,
+        },
+    };
+    program::start(
+        &mut parent,
+        &Spec {
+            name: "network",
+            image: module(info, "network"),
+            untyped: ut,
+            table_bits: 10,
+            own_bits: 23,
+            priority: NET_PRIORITY,
+            sc: own,
+            clock_sc: clock,
+            fault: 0,
+            given: &given[..n::G_DEV as usize + ncodes],
+            shared: &shared[..ns],
+            args: &args[..n::ARG_DEV_CODES + ncodes],
+            clock_hz: info.clock_hz,
+            cores: info.cores,
+        },
+    )
+    .expect("start the network");
+    k.next = parent.slots.next;
+    say!(
+        "network: card {:02x}:{:02x}.{}, {} register page(s)",
+        bdf >> 8,
+        (bdf >> 3) & 31,
+        bdf & 7,
+        ncodes
+    );
+    true
+}
+
+/// Ask the network: (answer, words).
+fn ask(label: u64, w: &[u64]) -> (u64, [u64; 6]) {
+    let m = alaya_sys::ipc_call(
+        CHANNEL[n::CH_ALAYA as usize].load(SeqCst),
+        &Msg::new(label, w),
+        Caps::default(),
+    )
+    .expect("the network");
+    (m.label(), m.words)
+}
+
+fn buf() -> &'static mut [u8] {
+    // SAFETY: Alaya's channel pages are mapped here for good.
+    unsafe { core::slice::from_raw_parts_mut(MY_XFER as *mut u8, n::XFER_BYTES) }
+}
+
+fn dotted(a: u64) -> [u64; 4] {
+    [a >> 24 & 255, a >> 16 & 255, a >> 8 & 255, a & 255]
+}
+
+/// One line to the test internet's line service and its answer; None
+/// when the test internet is not there.
+fn talk(line: &[u8]) -> Option<([u8; 128], usize)> {
+    let (r, w) = ask(n::OPEN, &[n::TCP, HOST, LINES_PORT, 0]);
+    assert!(r == n::OK, "the network refused a TCP socket ({r})");
+    let s = w[0];
+    let state = || ask(n::STATUS, &[s]).1;
+    sleep_until(10_000, || state()[0] != n::CONNECTING);
+    let st = state();
+    if st[0] != n::OPEN_STATE {
+        ask(n::CLOSE, &[s]);
+        assert!(
+            st[3] == n::REFUSED,
+            "TCP to the test machine ended with {} (state {})",
+            st[3],
+            st[0]
+        );
+        return None;
+    }
+    buf()[..line.len()].copy_from_slice(line);
+    let (r, w) = ask(n::SEND, &[s, line.len() as u64]);
+    assert!(
+        r == n::OK && w[0] == line.len() as u64,
+        "TCP took {} of {} bytes",
+        w[0],
+        line.len()
+    );
+    let mut got = [0u8; 128];
+    let mut have = 0;
+    sleep_until(10_000, || {
+        let st = state();
+        st[1] > 0 || st[0] == n::CLOSED || st[0] == n::PEER_DONE
+    });
+    // Read until the answer's end of line.
+    for _ in 0..100 {
+        let (_, w) = ask(n::RECV, &[s, (got.len() - have) as u64]);
+        let k = w[0] as usize;
+        got[have..have + k].copy_from_slice(&buf()[..k]);
+        have += k;
+        if got[..have].contains(&b'\n') || have == got.len() {
+            break;
+        }
+        sleep_ms(20);
+    }
+    ask(n::SHUTDOWN, &[s, 1]);
+    // The other side ends too, politely.
+    let ended = sleep_until(10_000, || {
+        let st = state();
+        st[0] == n::CLOSED || st[0] == n::PEER_DONE
+    });
+    assert!(
+        ended,
+        "the TCP connection did not end after both sides finished"
+    );
+    ask(n::CLOSE, &[s]);
+    Some((got, have))
+}
+
+/// A names question for `name` (type A) to the test internet's names
+/// server: the first address in the answer.
+fn names(name: &str) -> Option<u64> {
+    let (r, w) = ask(n::OPEN, &[n::UDP, HOST, NAMES_PORT, 0]);
+    assert!(r == n::OK, "the network refused a UDP socket ({r})");
+    let s = w[0];
+    let b = buf();
+    let mut q = [0u8; 64];
+    q[..12].copy_from_slice(&[0x41, 0x1a, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    let mut at = 12;
+    for part in name.split('.') {
+        q[at] = part.len() as u8;
+        q[at + 1..at + 1 + part.len()].copy_from_slice(part.as_bytes());
+        at += 1 + part.len();
+    }
+    q[at..at + 5].copy_from_slice(&[0, 0, 1, 0, 1]);
+    at += 5;
+    let mut answer = None;
+    for _ in 0..3 {
+        b[..at].copy_from_slice(&q[..at]);
+        let (r, _) = ask(n::SEND, &[s, at as u64]);
+        assert!(r == n::OK, "UDP send refused ({r})");
+        if sleep_until(2_000, || ask(n::STATUS, &[s]).1[1] > 0) {
+            let (_, w) = ask(n::RECV, &[s, 512]);
+            let len = w[0] as usize;
+            let a = &buf()[..len];
+            // Same question id, an answer, one record: its address is last.
+            if len >= at + 16 && a[0] == 0x41 && a[1] == 0x1a && a[3] & 15 == 0 && a[7] >= 1 {
+                answer = Some(
+                    u64::from(a[len - 4]) << 24
+                        | u64::from(a[len - 3]) << 16
+                        | u64::from(a[len - 2]) << 8
+                        | u64::from(a[len - 1]),
+                );
+            }
+            break;
+        }
+    }
+    ask(n::CLOSE, &[s]);
+    answer
+}
+
+pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    let info = x.s.k.info;
+    let big = info.untyped[..info.untyped_count as usize]
+        .iter()
+        .max_by_key(|b| b.size_bits)
+        .unwrap()
+        .handle;
+    if !start(&mut x.s.k, big) {
+        say!("network: no network card; the network checks are skipped");
+        pass("the network (skipped: no network card)");
+        return;
+    }
+    // An address from the network (DHCP).
+    let up = sleep_until(20_000, || ask(n::INFO, &[]).0 == n::UP);
+    let (_, w) = ask(n::INFO, &[]);
+    assert!(up && w[0] != 0, "the network gave no address");
+    let (a, r) = (dotted(w[0]), dotted(w[2]));
+    say!(
+        "network: address {}.{}.{}.{}/{}, router {}.{}.{}.{}",
+        a[0],
+        a[1],
+        a[2],
+        a[3],
+        w[1],
+        r[0],
+        r[1],
+        r[2],
+        r[3]
+    );
+    // The router answers a ping.
+    let (rr, p) = ask(n::OPEN, &[n::PING, w[2], 0, 0]);
+    assert!(rr == n::OK, "the network refused a ping ({rr})");
+    let back = sleep_until(5_000, || ask(n::STATUS, &[p[0]]).1[1] > 0);
+    assert!(back, "the router did not answer a ping");
+    let us = ask(n::RECV, &[p[0], 0]).1[1];
+    ask(n::CLOSE, &[p[0]]);
+    say!("network: the router answered a ping in {us} us");
+    // Sockets stay with their channel: another channel cannot use them.
+    let (_, o) = ask(n::OPEN, &[n::UDP, 0, 0, 0]);
+    let other = alaya_sys::ipc_call(
+        CHANNEL[n::CH_LINUX as usize].load(SeqCst),
+        &Msg::new(n::STATUS, &[o[0]]),
+        Caps::default(),
+    )
+    .unwrap();
+    assert!(
+        other.label() == n::NO_SOCKET,
+        "a channel saw another channel's socket"
+    );
+    ask(n::CLOSE, &[o[0]]);
+
+    // The test internet, when the test machine runs one.
+    match talk(b"hello from Alaya\n") {
+        Some((got, len)) => {
+            assert!(
+                &got[..len] == b"alaya-host: hello from Alaya\n",
+                "the line service answered {:?}",
+                core::str::from_utf8(&got[..len])
+            );
+            let addr = names("alaya.test").expect("the names server did not answer");
+            assert!(addr == HOST, "alaya.test is {addr:#x}");
+            assert!(
+                names("nowhere.test").is_none(),
+                "a name that does not exist got an address"
+            );
+            say!("network: the test internet answered (TCP and names)");
+            pass(
+                "the network: Alaya asks for an address, pings its router, keeps each program's sockets apart, and talks TCP and names with the test internet",
+            );
+        }
+        None => {
+            say!("network: no test internet on this machine; TCP and names skipped");
+            pass(
+                "the network: Alaya asks for an address, pings its router and keeps each program's sockets apart (no test internet here)",
+            );
+        }
+    }
+}
