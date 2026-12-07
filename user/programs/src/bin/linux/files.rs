@@ -119,9 +119,16 @@ pub enum Node {
         bytes: Bytes,
         path: String,
     },
-    /// A folder of the world's own (milestone 8b, step 3c): read with
-    /// getdents64.
+    /// A folder of the world's own (milestone 8b, step 3c), or of Linux
+    /// home: read with getdents64.
     Dir(String),
+    /// A file in Linux home (milestone 8b, step 3d): its path, its store
+    /// file, and its bytes while open (written back when it closes).
+    Home {
+        path: String,
+        id: u64,
+        data: Vec<u8>,
+    },
     /// The window end of a terminal pair (milestone 8b, step 3a); id 0
     /// is `/dev/ptmx` itself, before it is opened.
     PtyMaster(u64),
@@ -136,6 +143,11 @@ pub struct Open {
     refs: u32,
     pub pos: u64,
     pub nonblock: bool,
+    /// Opened for writing, writing at the end (O_APPEND), and written
+    /// since it was last written back (Linux home files).
+    pub writable: bool,
+    pub append: bool,
+    pub dirty: bool,
 }
 
 /// One descriptor of a process.
@@ -169,6 +181,9 @@ pub struct Files {
     /// Terminals whose window closed, with their session, for the world
     /// to tell (SIGHUP).
     pub hangups: Vec<(u64, u64)>,
+    /// Linux home files whose last descriptor closed after a write: their
+    /// store file and bytes, for the world to write back.
+    pub written: Vec<(u64, Vec<u8>)>,
     next: u64,
 }
 
@@ -189,6 +204,9 @@ impl Files {
                 refs: 1,
                 pos: 0,
                 nonblock,
+                writable: false,
+                append: false,
+                dirty: false,
             },
         );
         self.next
@@ -212,6 +230,12 @@ impl Files {
         }
         let f = self.open.remove(&o).unwrap();
         let (p, read) = match f.node {
+            Node::Home { id, data, .. } => {
+                if f.dirty {
+                    self.written.push((id, data));
+                }
+                return;
+            }
             Node::PipeRead(p) => (p, true),
             Node::PipeWrite(p) => (p, false),
             Node::PtyMaster(t) | Node::PtySlave(t) => {
@@ -456,12 +480,23 @@ impl World {
                 path: String::from(path),
             });
         }
-        if matches!(
-            path,
-            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts" | "/home"
-        ) || path
-            .strip_prefix("/proc/")
-            .is_some_and(|who| self.proc_named(p, who).is_some())
+        if path == "/home" || path.starts_with("/home/") {
+            let home = self.home.as_ref().ok_or(-e::ENOENT)?;
+            let (id, dir) = home.find(path)?;
+            return Ok(if dir {
+                Node::Dir(String::from(path))
+            } else {
+                Node::Home {
+                    path: String::from(path),
+                    id,
+                    data: home.read(id)?,
+                }
+            });
+        }
+        if matches!(path, "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts")
+            || path
+                .strip_prefix("/proc/")
+                .is_some_and(|who| self.proc_named(p, who).is_some())
         {
             return Ok(Node::Dir(String::from(path)));
         }
@@ -533,7 +568,20 @@ impl World {
             } => (d.clone(), *pos as usize),
             _ => return -e::ENOTDIR,
         };
-        let entries = self.dir_entries(p, &path);
+        let entries = if path == "/home" || path.starts_with("/home/") {
+            let Some(home) = self.home.as_ref() else {
+                return -e::ENOENT;
+            };
+            let mut v: Vec<(String, u8)> =
+                alloc::vec![(String::from("."), 4), (String::from(".."), 4)];
+            match home.list(&path) {
+                Ok(l) => v.extend(l.into_iter().map(|(n, d)| (n, if d { 4 } else { 8 }))),
+                Err(x) => return x,
+            }
+            v
+        } else {
+            self.dir_entries(p, &path)
+        };
         let mut out: Vec<u8> = Vec::new();
         let mut next = pos;
         for (k, (name, kind)) in entries.iter().enumerate().skip(pos) {
@@ -569,14 +617,37 @@ impl World {
         out.len() as i64
     }
 
-    pub fn openat(&mut self, p: usize, path: u64, flags: u64) -> i64 {
-        let Some(path) = self.cstr(p, path) else {
-            return -e::EFAULT;
-        };
+    /// The whole path a `*at` call names: `path` from folder descriptor
+    /// `dirfd` (or the current folder).
+    pub fn at_path(&self, p: usize, dirfd: u64, path: u64) -> Result<String, i64> {
+        const AT_FDCWD: u64 = (-100i64) as u64;
+        let path = self.cstr(p, path).ok_or(-e::EFAULT)?;
         if path.len() >= 4096 {
-            return -e::ENAMETOOLONG;
+            return Err(-e::ENAMETOOLONG);
         }
-        let full = self.full_path(p, &path);
+        if path.starts_with('/') || dirfd == AT_FDCWD {
+            return Ok(self.full_path(p, &path));
+        }
+        let o = self.ofd(p, dirfd).ok_or(-e::EBADF)?;
+        match &self.files.open[&o].node {
+            Node::Dir(d) => {
+                let mut s = d.clone();
+                s.push('/');
+                s.push_str(&path);
+                Ok(self.full_path(p, &s))
+            }
+            _ => Err(-e::ENOTDIR),
+        }
+    }
+
+    pub fn openat(&mut self, p: usize, dirfd: u64, path: u64, flags: u64) -> i64 {
+        let full = match self.at_path(p, dirfd, path) {
+            Ok(f) => f,
+            Err(x) => return x,
+        };
+        if full == "/home" || full.starts_with("/home/") {
+            return self.home_open(p, &full, flags);
+        }
         let node = match self.lookup(p, &full) {
             Ok(n) => n,
             Err(x) if x == -e::ENOENT && flags & O_CREAT != 0 => return -e::EROFS,
@@ -618,6 +689,17 @@ impl World {
             Node::Tty | Node::Null => Ans::Now(0),
             Node::PipeWrite(_) => Ans::Now(-e::EBADF),
             Node::Dir(_) => Ans::Now(-e::EISDIR),
+            Node::Home { data, path, .. } => {
+                let at = (f.pos as usize).min(data.len());
+                let n = (data.len() - at).min(dst.len());
+                dst[..n].copy_from_slice(&data[at..at + n]);
+                f.pos += n as u64;
+                let path = path.clone();
+                if n > 0 {
+                    self.proc_mut(p).sources.insert(path);
+                }
+                Ans::Now(n as i64)
+            }
             Node::File { bytes, path } => {
                 let b = bytes.get();
                 let at = (f.pos as usize).min(b.len());
@@ -671,10 +753,11 @@ impl World {
         let Some(dst) = self.bytes(p, buf, len) else {
             return -e::EFAULT;
         };
-        let Node::File { bytes, path } = &self.files.open[&o].node else {
-            return -e::ESPIPE;
+        let (b, path): (&[u8], &String) = match &self.files.open[&o].node {
+            Node::File { bytes, path } => (bytes.get(), path),
+            Node::Home { data, path, .. } => (data, path),
+            _ => return -e::ESPIPE,
         };
-        let b = bytes.get();
         let from = (at as usize).min(b.len());
         let n = (b.len() - from).min(dst.len());
         dst[..n].copy_from_slice(&b[from..from + n]);
@@ -691,6 +774,7 @@ impl World {
         let o = self.ofd(p, fd).ok_or(-e::EBADF)?;
         match &self.files.open[&o].node {
             Node::File { bytes, path } => Ok((bytes.clone(), path.clone())),
+            Node::Home { data, path, .. } => Ok((Bytes::Owned(data.clone()), path.clone())),
             _ => Err(-e::ENODEV),
         }
     }
@@ -703,8 +787,27 @@ impl World {
         let Some(src) = self.bytes(p, buf, len) else {
             return Ans::Now(-e::EFAULT);
         };
+        if let Some(f) = self.files.open.get_mut(&o)
+            && let Node::Home { data, .. } = &mut f.node
+        {
+            if !f.writable {
+                return Ans::Now(-e::EBADF);
+            }
+            let at = if f.append { data.len() } else { f.pos as usize };
+            if at + src.len() > 64 << 20 {
+                return Ans::Now(-e::EFBIG);
+            }
+            if data.len() < at + src.len() {
+                data.resize(at + src.len(), 0);
+            }
+            data[at..at + src.len()].copy_from_slice(src);
+            f.pos = (at + src.len()) as u64;
+            f.dirty = true;
+            return Ans::Now(len as i64);
+        }
         let f = self.files.open.get(&o).unwrap();
         match &f.node {
+            Node::Home { .. } => Ans::Now(-e::EBADF),
             Node::Tty => {
                 self.printed(p, src);
                 Ans::Now(len as i64)
@@ -878,13 +981,19 @@ impl World {
             return -e::EBADF;
         };
         let f = self.files.open.get_mut(&o).unwrap();
-        let Node::File { bytes, .. } = &f.node else {
-            return -e::ESPIPE;
+        let end = match &f.node {
+            Node::File { bytes, .. } => bytes.get().len() as i64,
+            Node::Home { data, .. } => data.len() as i64,
+            Node::Dir(_) if off == 0 && whence == 0 => {
+                f.pos = 0;
+                return 0;
+            }
+            _ => return -e::ESPIPE,
         };
         let base = match whence {
             0 => 0,
             1 => f.pos as i64,
-            2 => bytes.get().len() as i64,
+            2 => end,
             _ => return -e::EINVAL,
         };
         let new = base.saturating_add(off);
@@ -897,12 +1006,12 @@ impl World {
 
     /// `struct stat` for a node, written at `buf`.
     fn stat_node(&self, p: usize, node: &Node, buf: u64) -> i64 {
-        let (size, o_mode, o_size, o_blksize) = crate::calls::STAT;
         let (mode, len, links) = match node {
             Node::Tty => (S_IFCHR | 0o620, 0, 1),
             Node::PtyMaster(_) | Node::PtySlave(_) => (S_IFCHR | 0o620, 0, 1),
             Node::Null => (S_IFCHR | 0o666, 0, 1),
             Node::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
+            Node::Home { data, .. } => (S_IFREG | 0o644, data.len() as u64, 1),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
             Node::File { bytes, path } => (
                 S_IFREG
@@ -918,12 +1027,33 @@ impl World {
         // Each file its own number (st_ino): a loader of shared
         // libraries tells libraries apart by it.
         let ino = match node {
-            Node::File { path, .. } => crate::fnv(0xcbf2_9ce4_8422_2325, path.as_bytes()) | 1,
+            Node::File { path, .. } | Node::Home { path, .. } | Node::Dir(path) => {
+                crate::fnv(0xcbf2_9ce4_8422_2325, path.as_bytes()) | 1
+            }
             Node::PipeRead(id) | Node::PipeWrite(id) | Node::PtyMaster(id) | Node::PtySlave(id) => {
                 *id + 2
             }
             _ => 1,
         };
+        let mine = matches!(node, Node::Home { .. })
+            || matches!(node, Node::Dir(d) if d == "/home" || d.starts_with("/home/"));
+        self.stat_raw(p, mode, len, links, ino, mine, buf)
+    }
+
+    /// `struct stat` with these fields, written at `buf`.
+    /// `mine`: owned by the Linux user (Linux home), not by the system.
+    #[allow(clippy::too_many_arguments)]
+    fn stat_raw(
+        &self,
+        p: usize,
+        mode: u32,
+        len: u64,
+        links: u64,
+        ino: u64,
+        mine: bool,
+        buf: u64,
+    ) -> i64 {
+        let (size, o_mode, o_size, o_blksize) = crate::calls::STAT;
         let mut st = alloc::vec![0u8; size];
         st[0..8].copy_from_slice(&1u64.to_le_bytes());
         st[8..16].copy_from_slice(&ino.to_le_bytes());
@@ -932,6 +1062,11 @@ impl World {
         st[o_blksize..o_blksize + 4].copy_from_slice(&4096u32.to_le_bytes());
         let (o_nlink, _) = crate::calls::STAT_NLINK;
         st[o_nlink..o_nlink + 4].copy_from_slice(&(links as u32).to_le_bytes());
+        if mine {
+            let u = crate::calls::STAT_UID;
+            st[u..u + 4].copy_from_slice(&1000u32.to_le_bytes());
+            st[u + 4..u + 8].copy_from_slice(&1000u32.to_le_bytes());
+        }
         if self.put(p, buf, &st) { 0 } else { -e::EFAULT }
     }
 
@@ -944,16 +1079,30 @@ impl World {
 
     pub fn stat_path(&self, p: usize, dirfd: u64, path: u64, buf: u64, flags: u64) -> i64 {
         const AT_EMPTY_PATH: u64 = 0x1000;
-        let Some(path) = self.cstr(p, path) else {
+        let Some(text) = self.cstr(p, path) else {
             return -e::EFAULT;
         };
-        if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        if text.is_empty() && flags & AT_EMPTY_PATH != 0 {
             return self.fstat(p, dirfd, buf);
         }
-        let full = self.full_path(p, &path);
+        let full = match self.at_path(p, dirfd, path) {
+            Ok(f) => f,
+            Err(x) => return x,
+        };
+        if full == "/home" || full.starts_with("/home/") {
+            let Some(home) = self.home.as_ref() else {
+                return -e::ENOENT;
+            };
+            let ino = crate::fnv(0xcbf2_9ce4_8422_2325, full.as_bytes()) | 1;
+            return match home.stat(&full) {
+                Ok((len, true)) => self.stat_raw(p, S_IFDIR | 0o755, len, 2, ino, true, buf),
+                Ok((len, false)) => self.stat_raw(p, S_IFREG | 0o644, len, 1, ino, true, buf),
+                Err(x) => x,
+            };
+        }
         if matches!(
             full.as_str(),
-            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts" | "/home"
+            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts"
         ) {
             let mut st = alloc::vec![0u8; crate::calls::STAT.0];
             let o = crate::calls::STAT.1;
@@ -1020,7 +1169,17 @@ impl World {
             return -e::EFAULT;
         };
         let full = self.full_path(p, &path);
-        if !matches!(full.as_str(), "/" | "/bin" | "/proc" | "/dev" | "/home") {
+        let home_dir = |w: &World| match w.home.as_ref().map(|h| h.find(&full)) {
+            Some(Ok((_, true))) => Ok(()),
+            Some(Ok((_, false))) => Err(-e::ENOTDIR),
+            Some(Err(x)) => Err(x),
+            None => Err(-e::ENOENT),
+        };
+        if full == "/home" || full.starts_with("/home/") {
+            if let Err(x) = home_dir(self) {
+                return x;
+            }
+        } else if !matches!(full.as_str(), "/" | "/bin" | "/proc" | "/dev") {
             return -e::ENOENT;
         }
         self.proc_mut(p).cwd = full;

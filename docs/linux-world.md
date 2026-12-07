@@ -351,7 +351,31 @@ Check 138 opens bash in the Terminal, asks it a sum, lets it run `ask`
 with its input from `/dev/null`, lists `/bin` with `*`, runs
 `git --version`, and pipes ripgrep into ripgrep.
 
+## Linux home (step 3d, decision 179)
+
+`/home` in the Linux world is the folder **Linux home** in the person's
+documents. The world reaches it through its own store channel, like an
+app, so every change is a version in the person's history and can be
+undone, and Alaya's own apps see the same files.
+
+- Files and folders can be made, read, written (also at an offset and
+  appended), truncated, renamed (within `/home`; elsewhere `EXDEV`) and
+  removed. Folders list with `getdents64`.
+- Written files are kept when closed and at most once a second while
+  open, so a build or a commit does not make thousands of versions.
+- The store's names are at most 32 bytes. A longer name is kept as its
+  first 20 bytes, `~` and 11 hex digits of its fingerprint; the hidden
+  file `~long names` in that folder gives the full name back, so git's
+  40-letter object names work.
+- Entries belong to user and group 1000 (git refuses a repository owned
+  by someone else).
+- Everything outside `/home` stays read-only.
+
+Check 139 types into bash in the Terminal: it makes a git repository in
+`/home`, writes `notes.txt`, reads it back, commits, and counts the
+commit with ripgrep; then init reads `Linux home/proj/notes.txt` as an
+ordinary document.
+
 ## Next
 
-Files in Linux home (a folder in your documents, with history and undo), a simple
-network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
+A simple network (virtio-net, TCP/IP, DNS, time, TLS), and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).

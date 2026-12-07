@@ -32,8 +32,8 @@ impl World {
             Sys::Write => return self.write(p, a[0], a[1], a[2]),
             Sys::Readv => return self.vector(p, a[0], a[1], a[2], false),
             Sys::Writev => return self.vector(p, a[0], a[1], a[2], true),
-            Sys::Open => self.openat(p, a[0], a[1]),
-            Sys::Openat => self.openat(p, a[1], a[2]),
+            Sys::Open => self.openat(p, (-100i64) as u64, a[0], a[1]),
+            Sys::Openat => self.openat(p, a[0], a[1], a[2]),
             Sys::Close => self.close_fd(p, a[0]),
             Sys::Lseek => self.lseek(p, a[0], a[1] as i64, a[2]),
             Sys::Fstat => self.fstat(p, a[0], a[1]),
@@ -103,6 +103,40 @@ impl World {
             // Limits are Alaya's to keep: a program may lower them in its
             // own eyes, nothing changes.
             Sys::Setrlimit => 0,
+            // Linux home (milestone 8b, step 3d).
+            Sys::Mkdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.mkdir(f)),
+            Sys::Mkdirat => self.home_path_op(p, a[0], a[1], |h, f| h.mkdir(f)),
+            Sys::Unlink => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, false)),
+            Sys::Rmdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, true)),
+            Sys::Unlinkat => {
+                let dir = a[2] & 0x200 != 0;
+                self.home_path_op(p, a[0], a[1], |h, f| h.remove(f, dir))
+            }
+            Sys::Rename => self.home_rename(p, [AT_CWD, a[0], AT_CWD, a[1]]),
+            Sys::Renameat => self.home_rename(p, [a[0], a[1], a[2], a[3]]),
+            Sys::Ftruncate => self.home_truncate(p, a[0], a[1]),
+            Sys::Truncate => match self.at_path(p, AT_CWD, a[0]) {
+                Ok(_) => -e::EROFS,
+                Err(x) => x,
+            },
+            Sys::Fsync => self.home_sync(p, a[0]),
+            Sys::Pwrite => self.home_pwrite(p, a[0], a[1], a[2], a[3]),
+            Sys::Fchmod => {
+                if self.ofd(p, a[0]).is_some() {
+                    0
+                } else {
+                    -e::EBADF
+                }
+            }
+            Sys::Chmod => self.exists(p, AT_CWD, a[0]),
+            Sys::Fchmodat | Sys::Utimensat => {
+                if a[1] == 0 {
+                    0
+                } else {
+                    self.exists(p, a[0], a[1])
+                }
+            }
+            Sys::Link => -e::EPERM,
             Sys::Umask => {
                 let old = self.proc(p).umask;
                 self.proc_mut(p).umask = a[0] & 0o777;
@@ -712,5 +746,111 @@ impl World {
         b[..8].copy_from_slice(&cur.to_le_bytes());
         b[8..].copy_from_slice(&max.to_le_bytes());
         if self.put(p, at, &b) { 0 } else { -e::EFAULT }
+    }
+}
+
+/// "The current folder" as a `*at` call names it.
+const AT_CWD: u64 = (-100i64) as u64;
+
+impl World {
+    /// 0 if the path a `*at` call names is there.
+    fn exists(&self, p: usize, dirfd: u64, path: u64) -> i64 {
+        match self
+            .at_path(p, dirfd, path)
+            .and_then(|f| self.lookup(p, &f))
+        {
+            Ok(_) => 0,
+            Err(x) => x,
+        }
+    }
+
+    /// A change by path: in Linux home, `op` does it; anywhere else
+    /// nothing may change.
+    fn home_path_op(
+        &mut self,
+        p: usize,
+        dirfd: u64,
+        path: u64,
+        op: impl FnOnce(&mut crate::home::Home, &str) -> i64,
+    ) -> i64 {
+        let full = match self.at_path(p, dirfd, path) {
+            Ok(f) => f,
+            Err(x) => return x,
+        };
+        if !full.starts_with("/home/") {
+            return if self.lookup(p, &full).is_ok() || full == "/home" {
+                -e::EROFS
+            } else {
+                -e::ENOENT
+            };
+        }
+        match self.home.as_mut() {
+            Some(h) => op(h, &full),
+            None => -e::ENOENT,
+        }
+    }
+
+    /// rename and renameat: [from folder, from, to folder, to].
+    fn home_rename(&mut self, p: usize, a: [u64; 4]) -> i64 {
+        let (from, to) = match (self.at_path(p, a[0], a[1]), self.at_path(p, a[2], a[3])) {
+            (Ok(f), Ok(t)) => (f, t),
+            (Err(x), _) | (_, Err(x)) => return x,
+        };
+        if !from.starts_with("/home/") || !to.starts_with("/home/") {
+            return -e::EXDEV;
+        }
+        // Files open in the world are written back first.
+        self.write_back();
+        match self.home.as_mut() {
+            Some(h) => h.rename(&from, &to),
+            None => -e::ENOENT,
+        }
+    }
+
+    /// ftruncate: a Linux home file open for writing gets `len` bytes.
+    fn home_truncate(&mut self, p: usize, fd: u64, len: u64) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        let f = self.files.open.get_mut(&o).unwrap();
+        match &mut f.node {
+            crate::files::Node::Home { data, .. } if f.writable => {
+                if len > 64 << 20 {
+                    return -e::EFBIG;
+                }
+                data.resize(len as usize, 0);
+                f.dirty = true;
+                0
+            }
+            _ => -e::EINVAL,
+        }
+    }
+
+    /// pwrite64: write at a place, the file's own position unchanged.
+    fn home_pwrite(&mut self, p: usize, fd: u64, buf: u64, len: u64, at: u64) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        let len = len.min(1 << 20);
+        let Some(src) = self.bytes(p, buf, len) else {
+            return -e::EFAULT;
+        };
+        let f = self.files.open.get_mut(&o).unwrap();
+        match &mut f.node {
+            crate::files::Node::Home { data, .. } if f.writable => {
+                let at = at as usize;
+                if at + src.len() > 64 << 20 {
+                    return -e::EFBIG;
+                }
+                if data.len() < at + src.len() {
+                    data.resize(at + src.len(), 0);
+                }
+                data[at..at + src.len()].copy_from_slice(src);
+                f.dirty = true;
+                len as i64
+            }
+            crate::files::Node::Home { .. } => -e::EBADF,
+            _ => -e::ESPIPE,
+        }
     }
 }
