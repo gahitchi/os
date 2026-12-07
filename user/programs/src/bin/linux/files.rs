@@ -31,8 +31,8 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 8] = tests!(
-    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared"
+pub const TESTS: [Test; 9] = tests!(
+    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty"
 );
 
 /// The shared libraries in `/lib` (milestone 8b, step 2c): musl's C
@@ -114,6 +114,11 @@ pub enum Node {
         bytes: Bytes,
         path: String,
     },
+    /// The window end of a terminal pair (milestone 8b, step 3a); id 0
+    /// is `/dev/ptmx` itself, before it is opened.
+    PtyMaster(u64),
+    /// The program end of a terminal pair.
+    PtySlave(u64),
 }
 
 /// An open file, shared by the descriptors copied from one open (as
@@ -139,7 +144,7 @@ impl Fd {
 }
 
 /// Bytes a pipe holds at most.
-const PIPE_SIZE: usize = 16 * 1024;
+pub const PIPE_SIZE: usize = 16 * 1024;
 
 pub struct Pipe {
     buf: VecDeque<u8>,
@@ -152,6 +157,10 @@ pub struct Pipe {
 pub struct Files {
     pub open: BTreeMap<u64, Open>,
     pipes: BTreeMap<u64, Pipe>,
+    pub ptys: BTreeMap<u64, crate::tty::Pty>,
+    /// Terminals whose window closed, with their session, for the world
+    /// to tell (SIGHUP).
+    pub hangups: Vec<(u64, u64)>,
     next: u64,
 }
 
@@ -161,6 +170,8 @@ impl Files {
         match node {
             Node::PipeRead(p) => self.pipes.get_mut(&p).unwrap().readers += 1,
             Node::PipeWrite(p) => self.pipes.get_mut(&p).unwrap().writers += 1,
+            Node::PtyMaster(t) => self.ptys.get_mut(&t).unwrap().masters += 1,
+            Node::PtySlave(t) => self.ptys.get_mut(&t).unwrap().slaves += 1,
             _ => {}
         }
         self.open.insert(
@@ -195,6 +206,24 @@ impl Files {
         let (p, read) = match f.node {
             Node::PipeRead(p) => (p, true),
             Node::PipeWrite(p) => (p, false),
+            Node::PtyMaster(t) | Node::PtySlave(t) => {
+                let master = matches!(f.node, Node::PtyMaster(_));
+                let pty = self.ptys.get_mut(&t).unwrap();
+                if master {
+                    pty.masters -= 1;
+                    if pty.masters == 0 {
+                        self.hangups.push((t, pty.sid));
+                        pty.sid = 0;
+                        pty.fg = 0;
+                    }
+                } else {
+                    pty.slaves -= 1;
+                }
+                if pty.masters == 0 && pty.slaves == 0 {
+                    self.ptys.remove(&t);
+                }
+                return;
+            }
             _ => return,
         };
         let pipe = self.pipes.get_mut(&p).unwrap();
@@ -206,6 +235,19 @@ impl Files {
         if pipe.readers == 0 && pipe.writers == 0 {
             self.pipes.remove(&p);
         }
+    }
+
+    /// A new terminal pair numbered `index`, not open yet.
+    pub fn new_pty(&mut self, index: u32) -> u64 {
+        self.next += 1;
+        self.ptys.insert(self.next, crate::tty::Pty::new(index));
+        self.next
+    }
+
+    /// A pipe's bytes held, writers and readers.
+    pub fn pipe_state(&self, id: u64) -> (usize, u32, u32) {
+        let x = &self.pipes[&id];
+        (x.buf.len(), x.writers, x.readers)
     }
 
     pub fn new_pipe(&mut self) -> u64 {
@@ -334,7 +376,17 @@ impl World {
             return Ok(Node::Null);
         }
         if path == "/dev/tty" {
-            return Ok(Node::Tty);
+            // Its terminal; programs started by Alaya have the screen.
+            return Ok(match self.proc(p).ctty {
+                Some(id) if self.files.ptys.contains_key(&id) => Node::PtySlave(id),
+                _ => Node::Tty,
+            });
+        }
+        if path == "/dev/ptmx" {
+            return Ok(Node::PtyMaster(0));
+        }
+        if let Some(n) = path.strip_prefix("/dev/pts/") {
+            return self.pts(n).map(Node::PtySlave).ok_or(-e::ENOENT);
         }
         if let Some(name) = path.strip_prefix("/bin/") {
             return match program(name) {
@@ -418,10 +470,21 @@ impl World {
         if matches!(node, Node::File { .. }) && flags & O_ACCMODE != 0 {
             return -e::EROFS;
         }
+        match node {
+            Node::PtyMaster(0) => return self.open_ptmx(p, flags),
+            Node::PtySlave(id) if self.files.ptys[&id].locked => return -e::EIO,
+            _ => {}
+        }
+        let slave = match node {
+            Node::PtySlave(id) => Some(id),
+            _ => None,
+        };
         let o = self.files.open_node(node, flags & O_NONBLOCK != 0);
         let r = self.add_fd(p, 0, Fd::new(o, flags & O_CLOEXEC != 0));
         if r < 0 {
             self.files.close(o);
+        } else if let Some(id) = slave {
+            self.opened_slave(p, id, flags);
         }
         r
     }
@@ -450,6 +513,10 @@ impl World {
                     self.proc_mut(p).sources.insert(path);
                 }
                 Ans::Now(n as i64)
+            }
+            Node::PtyMaster(id) | Node::PtySlave(id) => {
+                let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
+                self.pty_read(p, id, master, nb, dst, false)
             }
             Node::PipeRead(id) => {
                 let nonblock = f.nonblock;
@@ -528,6 +595,10 @@ impl World {
             }
             Node::Null => Ans::Now(len as i64),
             Node::PipeRead(_) | Node::File { .. } => Ans::Now(-e::EBADF),
+            Node::PtyMaster(id) | Node::PtySlave(id) => {
+                let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
+                self.pty_write(p, id, master, nb, src)
+            }
             Node::PipeWrite(id) => {
                 let nonblock = f.nonblock;
                 let id = *id;
@@ -673,7 +744,7 @@ impl World {
                 let f = &self.files.open[&o];
                 let mode = match f.node {
                     Node::PipeWrite(_) => 1,
-                    Node::Tty => 2,
+                    Node::Tty | Node::PtyMaster(_) | Node::PtySlave(_) => 2,
                     _ => 0,
                 };
                 mode | if f.nonblock { O_NONBLOCK as i64 } else { 0 }
@@ -713,6 +784,7 @@ impl World {
         let (size, o_mode, o_size, o_blksize) = crate::calls::STAT;
         let (mode, len, links) = match node {
             Node::Tty => (S_IFCHR | 0o620, 0, 1),
+            Node::PtyMaster(_) | Node::PtySlave(_) => (S_IFCHR | 0o620, 0, 1),
             Node::Null => (S_IFCHR | 0o666, 0, 1),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
             Node::File { bytes, path } => (
@@ -730,7 +802,9 @@ impl World {
         // libraries tells libraries apart by it.
         let ino = match node {
             Node::File { path, .. } => crate::fnv(0xcbf2_9ce4_8422_2325, path.as_bytes()) | 1,
-            Node::PipeRead(id) | Node::PipeWrite(id) => *id + 2,
+            Node::PipeRead(id) | Node::PipeWrite(id) | Node::PtyMaster(id) | Node::PtySlave(id) => {
+                *id + 2
+            }
             _ => 1,
         };
         let mut st = alloc::vec![0u8; size];
@@ -762,7 +836,7 @@ impl World {
         let full = self.full_path(p, &path);
         if matches!(
             full.as_str(),
-            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/home"
+            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts" | "/home"
         ) {
             let mut st = alloc::vec![0u8; crate::calls::STAT.0];
             let o = crate::calls::STAT.1;

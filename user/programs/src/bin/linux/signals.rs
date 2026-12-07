@@ -19,11 +19,16 @@ use alaya_sys::abi::Kind;
 use crate::calls::reg;
 use crate::{Ans, Block, World, at, e, killed};
 
+pub const SIGHUP: u64 = 1;
+pub const SIGINT: u64 = 2;
+pub const SIGQUIT: u64 = 3;
 pub const SIGKILL: u64 = 9;
 pub const SIGSEGV: u64 = 11;
 pub const SIGPIPE: u64 = 13;
 pub const SIGCHLD: u64 = 17;
 pub const SIGSTOP: u64 = 19;
+pub const SIGTSTP: u64 = 20;
+pub const SIGWINCH: u64 = 28;
 
 pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
@@ -116,7 +121,7 @@ impl World {
             return;
         };
         let (nr, args, block) = (w.nr, w.args, w.block);
-        if let Block::Retry = block
+        if let Block::Retry | Block::Until { .. } = block
             && let Ans::Now(r) = self.request(t, nr, args)
         {
             self.finish(t, r);
@@ -348,13 +353,21 @@ impl World {
                 _ => return -e::ESRCH,
             }
         } else {
-            // A group or everyone: the processes of the same job.
+            // A group (0: its own) or everyone (-1), within the same job.
             let job = self.proc(p).job;
+            let group = match pid {
+                0 => Some(self.proc(p).pgid),
+                -1 => None,
+                g => Some(g.unsigned_abs()),
+            };
             (0..crate::PROCS)
                 .filter(|&q| {
-                    self.procs[q]
-                        .as_ref()
-                        .is_some_and(|x| x.alive() && x.job == job && (pid != -1 || q != p))
+                    self.procs[q].as_ref().is_some_and(|x| {
+                        x.alive()
+                            && x.job == job
+                            && group.is_none_or(|g| x.pgid == g)
+                            && (group.is_some() || q != p)
+                    })
                 })
                 .collect()
         };

@@ -65,8 +65,15 @@ pub(crate) fn say_line(args: fmt::Arguments) {
     };
     let _ = line.write_str("init: ");
     let _ = line.write_fmt(args);
-    let _ = line.write_str("\n");
-    alaya_sys::print(core::str::from_utf8(&line.buf[..line.len]).unwrap_or("?\n"));
+    // A long line is cut, maybe inside a character: keep what is whole,
+    // and always end it, so the next line (maybe another program's)
+    // starts on its own.
+    let mut n = line.len.min(line.buf.len() - 1);
+    if let Err(e) = core::str::from_utf8(&line.buf[..n]) {
+        n = e.valid_up_to();
+    }
+    line.buf[n] = b'\n';
+    alaya_sys::print(core::str::from_utf8(&line.buf[..n + 1]).unwrap_or("?\n"));
 }
 
 macro_rules! say {
