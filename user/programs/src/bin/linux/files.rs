@@ -35,6 +35,10 @@ pub const TESTS: [Test; 10] = tests!(
     "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask"
 );
 
+/// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
+/// their source at fixed versions (`xtask/src/ports.rs`).
+pub const PORTS: [Test; 3] = tests!("bash", "git", "rg");
+
 /// The shared libraries in `/lib` (milestone 8b, step 2c): musl's C
 /// library, which is also the program that loads shared libraries
 /// (under the name Linux programs built with musl ask for), and a small
@@ -76,6 +80,7 @@ pub fn is_data(path: &str) -> bool {
 pub fn program(name: &str) -> Option<&'static [u8]> {
     TESTS
         .iter()
+        .chain(PORTS.iter())
         .find(|t| t.name == name && !t.image.is_empty())
         .map(|t| t.image)
 }
@@ -114,6 +119,9 @@ pub enum Node {
         bytes: Bytes,
         path: String,
     },
+    /// A folder of the world's own (milestone 8b, step 3c): read with
+    /// getdents64.
+    Dir(String),
     /// The window end of a terminal pair (milestone 8b, step 3a); id 0
     /// is `/dev/ptmx` itself, before it is opened.
     PtyMaster(u64),
@@ -448,10 +456,117 @@ impl World {
                 path: String::from(path),
             });
         }
-        if matches!(path, "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/home") {
-            return Err(-e::EACCES);
+        if matches!(
+            path,
+            "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts" | "/home"
+        ) || path
+            .strip_prefix("/proc/")
+            .is_some_and(|who| self.proc_named(p, who).is_some())
+        {
+            return Ok(Node::Dir(String::from(path)));
         }
         Err(-e::ENOENT)
+    }
+
+    /// What folder `path` holds: names, and whether each is a folder (4),
+    /// a file (8) or a device (2).
+    fn dir_entries(&self, p: usize, path: &str) -> Vec<(String, u8)> {
+        let mut v: Vec<(String, u8)> = alloc::vec![(String::from("."), 4), (String::from(".."), 4)];
+        let mut add = |n: &str, t: u8| v.push((String::from(n), t));
+        match path {
+            "/" => {
+                for d in ["bin", "dev", "home", "lib", "proc"] {
+                    add(d, 4);
+                }
+            }
+            "/bin" => {
+                for t in TESTS.iter().chain(PORTS.iter()) {
+                    if !t.image.is_empty() {
+                        add(t.name, 8);
+                    }
+                }
+            }
+            "/lib" => {
+                for t in LIBS.iter().filter(|t| !t.image.is_empty()) {
+                    add(t.name, 8);
+                }
+            }
+            "/dev" => {
+                for d in ["null", "ptmx", "tty"] {
+                    add(d, 2);
+                }
+                add("pts", 4);
+            }
+            "/dev/pts" => {
+                for x in self.files.ptys.values().filter(|x| x.masters > 0) {
+                    add(&alloc::format!("{}", x.index), 2);
+                }
+            }
+            "/proc" => {
+                add("self", 4);
+                for q in self.procs.iter().flatten().filter(|q| q.alive()) {
+                    add(&alloc::format!("{}", q.pid), 4);
+                }
+            }
+            _ if path.starts_with("/proc/") => {
+                for f in ["cmdline", "exe", "stat", "status"] {
+                    add(f, 8);
+                }
+            }
+            _ => {}
+        }
+        let _ = p;
+        v
+    }
+
+    /// getdents64: the next entries of folder descriptor `fd` that fit
+    /// in `len` bytes at `buf`.
+    pub fn getdents(&mut self, p: usize, fd: u64, buf: u64, len: u64) -> i64 {
+        let Some(o) = self.ofd(p, fd) else {
+            return -e::EBADF;
+        };
+        let (path, pos) = match &self.files.open[&o] {
+            Open {
+                node: Node::Dir(d),
+                pos,
+                ..
+            } => (d.clone(), *pos as usize),
+            _ => return -e::ENOTDIR,
+        };
+        let entries = self.dir_entries(p, &path);
+        let mut out: Vec<u8> = Vec::new();
+        let mut next = pos;
+        for (k, (name, kind)) in entries.iter().enumerate().skip(pos) {
+            let reclen = (19 + name.len() + 1).next_multiple_of(8);
+            if out.len() + reclen > len as usize {
+                break;
+            }
+            let mut full = path.clone();
+            if !full.ends_with('/') {
+                full.push('/');
+            }
+            full.push_str(name);
+            let ino = crate::fnv(0xcbf2_9ce4_8422_2325, full.as_bytes()) | 1;
+            let start = out.len();
+            out.extend_from_slice(&ino.to_le_bytes());
+            out.extend_from_slice(&((k + 1) as u64).to_le_bytes());
+            out.extend_from_slice(&(reclen as u16).to_le_bytes());
+            out.push(*kind);
+            out.extend_from_slice(name.as_bytes());
+            // Its ending zero, then zeros up to the next multiple of 8.
+            out.resize(start + reclen, 0);
+            next = k + 1;
+        }
+        if out.is_empty() && next < entries.len() {
+            return -e::EINVAL;
+        }
+        if !self.put(p, buf, &out) {
+            return -e::EFAULT;
+        }
+        if let Some(f) = self.files.open.get_mut(&o) {
+            f.pos = next as u64;
+        }
+        out.len() as i64
     }
 
     pub fn openat(&mut self, p: usize, path: u64, flags: u64) -> i64 {
@@ -502,6 +617,7 @@ impl World {
         match &f.node {
             Node::Tty | Node::Null => Ans::Now(0),
             Node::PipeWrite(_) => Ans::Now(-e::EBADF),
+            Node::Dir(_) => Ans::Now(-e::EISDIR),
             Node::File { bytes, path } => {
                 let b = bytes.get();
                 let at = (f.pos as usize).min(b.len());
@@ -594,7 +710,7 @@ impl World {
                 Ans::Now(len as i64)
             }
             Node::Null => Ans::Now(len as i64),
-            Node::PipeRead(_) | Node::File { .. } => Ans::Now(-e::EBADF),
+            Node::PipeRead(_) | Node::File { .. } | Node::Dir(_) => Ans::Now(-e::EBADF),
             Node::PtyMaster(id) | Node::PtySlave(id) => {
                 let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
                 self.pty_write(p, id, master, nb, src)
@@ -786,6 +902,7 @@ impl World {
             Node::Tty => (S_IFCHR | 0o620, 0, 1),
             Node::PtyMaster(_) | Node::PtySlave(_) => (S_IFCHR | 0o620, 0, 1),
             Node::Null => (S_IFCHR | 0o666, 0, 1),
+            Node::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
             Node::File { bytes, path } => (
                 S_IFREG

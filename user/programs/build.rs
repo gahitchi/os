@@ -207,6 +207,31 @@ fn builtins(arch: &str) -> Option<PathBuf> {
     Some(found.expect("Rust's compiler helpers for aarch64-unknown-none"))
 }
 
+/// Real Linux programs built from their source by `cargo xtask`
+/// (milestone 8b, step 3c), from `ALAYA_PORTS`. Without it, each is an
+/// empty file, which the Linux world does not offer.
+const PORTS: [&str; 3] = ["bash", "git", "rg"];
+
+fn ports() {
+    println!("cargo:rerun-if-env-changed=ALAYA_PORTS");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let dir = env::var_os("ALAYA_PORTS").map(PathBuf::from);
+    for name in PORTS {
+        let to = out.join(format!("linux-{name}"));
+        match &dir {
+            Some(d) => {
+                let from = d.join(name);
+                println!("cargo:rerun-if-changed={}", from.display());
+                fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+            }
+            None => {
+                println!("cargo:warning=no ALAYA_PORTS: the Linux program {name} is left out");
+                fs::write(&to, []).unwrap();
+            }
+        }
+    }
+}
+
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
@@ -214,6 +239,7 @@ fn main() {
         println!("cargo:rustc-link-arg=--no-dynamic-linker");
         println!("cargo:rustc-link-arg=-zmax-page-size=0x1000");
         linux_tests(&dir);
+        ports();
     }
     println!("cargo:rerun-if-changed=link.ld");
     println!("cargo:rerun-if-env-changed=CC");

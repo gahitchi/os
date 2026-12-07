@@ -248,4 +248,64 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     pass(
         "the terminal runs Linux programs in a terminal pair: they see its size, typing goes through the line editor, Ctrl+C stops only the program, and the terminal is its own again after",
     );
+
+    // ---- 138. Real bash (milestone 8b, step 3c).
+    assert!(
+        x.keys("bash{enter}", || log_ends(&term, "$ "), slow),
+        "bash did not show its prompt"
+    );
+    assert!(
+        x.keys(
+            "echo $((6*7)) $BASH_VERSION{enter}",
+            || log_has(&term, "\n42 5.3"),
+            slow
+        ),
+        "bash did not answer"
+    );
+    // It starts other Linux programs, with their input from elsewhere.
+    assert!(
+        x.keys(
+            "ask < /dev/null; echo ask said $?{enter}",
+            || log_has(&term, "ask said 0\n"),
+            slow
+        ),
+        "bash did not run ask"
+    );
+    assert!(
+        log_has(&term, "This is not a terminal.\n"),
+        "ask's input did not come from /dev/null"
+    );
+    // It reads a folder (its * finds what /bin holds, in order).
+    assert!(
+        x.keys(
+            "echo /bin/*{enter}",
+            || log_has(&term, "/bin/ask /bin/bash /bin/crash /bin/git /bin/hello"),
+            slow
+        ),
+        "bash did not list /bin"
+    );
+    // git and ripgrep, built from their source too.
+    assert!(
+        x.keys(
+            "git --version{enter}",
+            || log_has(&term, "\ngit version 2.51.0\n"),
+            slow
+        ),
+        "git did not run"
+    );
+    assert!(
+        x.keys(
+            "rg --version | rg -o 'ripgrep [0-9.]+'; rg --files /lib | rg greet{enter}",
+            || log_has(&term, "\nripgrep 16.0.0\n/lib/libgreet.so\n"),
+            slow
+        ),
+        "ripgrep did not run"
+    );
+    assert!(
+        x.keys("exit{enter}", || log_ends(&term, "[exit 0]\n"), slow),
+        "bash did not end"
+    );
+    pass(
+        "real bash 5.3, git 2.51 and ripgrep 16, built from source at fixed versions, run in the terminal: bash answers, lists a folder, redirects input and pipes programs together",
+    );
 }

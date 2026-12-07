@@ -18,7 +18,7 @@ use std::process::Command;
 use crate::{Arch, root, sh};
 
 /// musl release used for Linux programs. Bump deliberately, never float.
-const VERSION: &str = "1.2.6";
+pub const VERSION: &str = "1.2.6";
 /// SHA-256 of `musl-1.2.6.tar.gz`.
 const SHA256: &str = "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a";
 const SOURCES: [&str; 2] = [
@@ -72,7 +72,7 @@ fn archiver() -> String {
 
 /// LLVM's tool `name` (ar, strip...), under its plain name or a
 /// versioned one.
-fn llvm_tool(name: &str) -> String {
+pub fn llvm_tool(name: &str) -> String {
     let plain = format!("llvm-{name}");
     for name in [
         plain.clone(),

@@ -321,9 +321,37 @@ or Ctrl+C. Check 137 types into it through the real keyboard: a mistake
 taken back with Backspace, Ctrl+C that ends only the program, then a
 second run that ends by itself.
 
+## Real programs: bash, git and ripgrep (step 3c, decision 178)
+
+`cargo xtask` builds three real Linux programs from their source, once
+for each processor, into `build/ports/<arch>/` (`xtask/src/ports.rs`):
+
+| Program | Version | From | Built |
+|---|---|---|---|
+| GNU bash | 5.3 | Ubuntu's archive (`bash_5.3.orig.tar.xz`) | `configure` + `make`, static on musl |
+| zlib (for git) | 1.3 | Ubuntu's archive (`zlib_1.3.dfsg.orig.tar.xz`) | its C files into `libz.a` |
+| git | 2.51.0 | Ubuntu's archive (`git_2.51.0.orig.tar.xz`) | `make git`, without network, Perl, Python, translations |
+| ripgrep | 16.0.0 | crates.io (`ripgrep-16.0.0.crate`) | `cargo build --locked`, Rust's musl, without jemalloc |
+
+Each archive's SHA-256 is written in the file and checked before
+anything is built; a copy placed by hand in `build/downloads/` is used
+the same way. When cross-building, bash's `configure` cannot try things
+out, so it is told how musl on Linux behaves (else it brings its own
+`getcwd`, for one). The programs go into the Linux world's `/bin`.
+
+What they needed from the Linux world: `stat` and `lstat`, folders that
+can be read (`getdents64`: `/`, `/bin`, `/lib`, `/dev`, `/dev/pts`,
+`/proc` and each process), user and group ids (`getresuid`,
+`getgroups`), limits (`getrlimit`, `prlimit64`; open files 1024, stack 8
+MiB, the rest unlimited; lowering them is accepted and changes nothing),
+and the file mask (`umask`). A process now starts with 2 MiB and grows by
+2 MiB pieces as it maps memory, so a 4 MiB program fits.
+
+Check 138 opens bash in the Terminal, asks it a sum, lets it run `ask`
+with its input from `/dev/null`, lists `/bin` with `*`, runs
+`git --version`, and pipes ripgrep into ripgrep.
+
 ## Next
 
-Bash, git
-and ripgrep fetched by GitHub's machines at fixed versions; files in
-Linux home (a folder in your documents, with history and undo), a simple
+Files in Linux home (a folder in your documents, with history and undo), a simple
 network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).

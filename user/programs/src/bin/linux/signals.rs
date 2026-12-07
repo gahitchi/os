@@ -17,7 +17,7 @@
 use alaya_sys::abi::Kind;
 
 use crate::calls::reg;
-use crate::{Ans, Block, World, at, e, killed};
+use crate::{Ans, Block, World, e, killed};
 
 pub const SIGHUP: u64 = 1;
 pub const SIGINT: u64 = 2;
@@ -200,8 +200,7 @@ impl World {
                     Some(s) => s,
                     None => {
                         let s = self.slot().map_err(|_| ())?;
-                        alaya_sys::retype(self.proc(p).ut, Kind::Thread, 12, 1, at(s))
-                            .map_err(|_| ())?;
+                        self.proc_retype(p, Kind::Thread, 12, s).map_err(|_| ())?;
                         s
                     }
                 };

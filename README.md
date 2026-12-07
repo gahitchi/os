@@ -127,7 +127,8 @@ Needs Rust (the version in `rust-toolchain.toml` is installed automatically by
 rustup), `git`, `make`, a C compiler, `clang`, `lld` and `llvm-ar` (for
 Alaya's own C library and the Linux test programs), `curl` (the first build
 downloads the source of musl, the C library of the Linux test programs,
-and checks its fingerprint), `xorriso` and `qemu-system-x86_64`. On
+and of bash, zlib, git and ripgrep, and checks each fingerprint; the
+first build takes a few minutes longer for them), `xorriso` and `qemu-system-x86_64`. On
 Debian or Ubuntu:
 
 ```sh
