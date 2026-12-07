@@ -8,24 +8,28 @@
 //!   line, until the other side finishes.
 //! - Names (UDP 47053): a names server (DNS) that knows `alaya.test`
 //!   (10.0.2.2) and says no to every other name.
+//! - Time (UDP 47123): a time server (SNTP) with this machine's clock.
 //!
 //! Keep the ports in sync with `user/init/src/m8n.rs`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LINES_PORT: u16 = 47_001;
 pub const NAMES_PORT: u16 = 47_053;
+pub const TIME_PORT: u16 = 47_123;
 
 /// Start the services; false when they could not start (another test
 /// run holds the ports), so Alaya's checks will skip the conversation.
 pub fn start() -> bool {
     let lines = TcpListener::bind(("127.0.0.1", LINES_PORT));
     let names = UdpSocket::bind(("127.0.0.1", NAMES_PORT));
-    let (Ok(lines), Ok(names)) = (lines, names) else {
+    let time = UdpSocket::bind(("127.0.0.1", TIME_PORT));
+    let (Ok(lines), Ok(names), Ok(time)) = (lines, names, time) else {
         eprintln!(
-            "xtask: the test internet could not start (ports {LINES_PORT}, {NAMES_PORT} busy)"
+            "xtask: the test internet could not start (ports {LINES_PORT}, {NAMES_PORT}, {TIME_PORT} busy)"
         );
         return false;
     };
@@ -52,7 +56,33 @@ pub fn start() -> bool {
             }
         }
     });
+    thread::spawn(move || {
+        let mut b = [0u8; 128];
+        while let Ok((len, from)) = time.recv_from(&mut b) {
+            if len >= 48 {
+                let _ = time.send_to(&time_answer(), from);
+            }
+        }
+    });
     true
+}
+
+/// A time server's answer: version 4, a server, stratum 2, this
+/// machine's clock in the transmit time.
+fn time_answer() -> [u8; 48] {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() + 2_208_988_800;
+    let frac = (u64::from(now.subsec_nanos()) << 32) / 1_000_000_000;
+    let mut a = [0u8; 48];
+    a[0] = 0x24;
+    a[1] = 2;
+    for at in [32, 40] {
+        a[at..at + 4].copy_from_slice(&(secs as u32).to_be_bytes());
+        a[at + 4..at + 8].copy_from_slice(&(frac as u32).to_be_bytes());
+    }
+    a
 }
 
 /// The answer to one names question.

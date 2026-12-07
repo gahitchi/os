@@ -1169,6 +1169,23 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
                 if line.contains("network: no test internet") {
                     skipped_internet = true;
                 }
+                // Alaya's time of day must be this machine's (milestone
+                // 8b, step 4c).
+                if let Some(t) = line.split("init: network: the time is ").nth(1) {
+                    let secs: u64 = t
+                        .split(' ')
+                        .next()
+                        .and_then(|x| x.parse().ok())
+                        .unwrap_or(0);
+                    let here = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    if secs.abs_diff(here) > 300 {
+                        break Err(format!(
+                            "Alaya's time of day is {secs}, this machine's {here}"
+                        ));
+                    }
+                }
                 if line.contains(PANIC_MARKER) {
                     if opts.fault.is_none() {
                         break Err("kernel panicked".to_string());
@@ -1219,6 +1236,10 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
 /// `linux: <program>> <text>`.
 const LINUX_OUT_MARKER: &str = "linux: ";
 
+/// Linux test programs that talk to the test internet by its names
+/// (milestone 8b, step 4b): not run here.
+const ONLY_IN_ALAYA: [&str; 1] = ["net"];
+
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];
 
@@ -1243,6 +1264,10 @@ fn two_worlds(arch: Arch, seen: &[(String, String)]) -> Result<(), String> {
     names.sort();
     names.dedup();
     for name in names {
+        // Only Alaya's test network knows its names.
+        if ONLY_IN_ALAYA.contains(&name) {
+            continue;
+        }
         let alaya: String = seen
             .iter()
             .filter(|(n, _)| n == name)

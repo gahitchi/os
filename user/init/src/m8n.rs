@@ -35,8 +35,11 @@ const VIRTIO_NET: u16 = 0x1041;
 pub(crate) const HOST: u64 = n::ip(10, 0, 2, 2);
 pub(crate) const LINES_PORT: u64 = 47_001;
 pub(crate) const NAMES_PORT: u64 = 47_053;
+pub(crate) const TIME_PORT: u64 = 47_123;
 
 static EP: AtomicU64 = AtomicU64::new(0);
+/// The network program runs (there is a card).
+static RUNNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static CHANNEL: [AtomicU64; n::CHANNELS as usize] =
     [const { AtomicU64::new(0) }; n::CHANNELS as usize];
 static XFER: [AtomicU64; (n::CHANNELS * n::XFER_PAGES) as usize] =
@@ -72,14 +75,38 @@ fn ensure(k: &mut Kit) {
 }
 
 /// The Linux world's handle to the network and its transfer pages, to
-/// map at [`n::CLIENT_XFER`].
-pub(crate) fn linux_handles(k: &mut Kit) -> (u64, [u64; n::XFER_PAGES as usize]) {
+/// map at [`n::CLIENT_XFER`]; None without a network (a call would wait
+/// for good).
+pub(crate) fn linux_handles(k: &mut Kit) -> Option<(u64, [u64; n::XFER_PAGES as usize])> {
+    if !RUNNING.load(SeqCst) {
+        return None;
+    }
     ensure(k);
     let mut pages = [0; n::XFER_PAGES as usize];
     for (i, p) in pages.iter_mut().enumerate() {
         *p = XFER[(n::CH_LINUX * n::XFER_PAGES) as usize + i].load(SeqCst);
     }
-    (CHANNEL[n::CH_LINUX as usize].load(SeqCst), pages)
+    Some((CHANNEL[n::CH_LINUX as usize].load(SeqCst), pages))
+}
+
+/// Start the network before the Linux world, which uses it (milestone
+/// 8b, step 4). The checks come later ([`run`]).
+pub(crate) fn start_network(x: &mut Session<'_>) {
+    let info = x.s.k.info;
+    let big = info.untyped[..info.untyped_count as usize]
+        .iter()
+        .max_by_key(|b| b.size_bits)
+        .unwrap()
+        .handle;
+    if start(&mut x.s.k, big) {
+        RUNNING.store(true, SeqCst);
+        // The test internet's names and time servers (on the phone, where
+        // there are none, names and the time of day stay unknown).
+        let (r, _) = ask(n::SET_TIME_SERVER, &[HOST, TIME_PORT]);
+        assert!(r == n::OK, "the network did not take a time server");
+        let (r, _) = ask(n::SET_NAMES, &[HOST, NAMES_PORT]);
+        assert!(r == n::OK, "the network did not take a names server");
+    }
 }
 
 /// Find the network card and start the network program with it; false
@@ -316,14 +343,8 @@ fn names(name: &str) -> Option<u64> {
     answer
 }
 
-pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
-    let info = x.s.k.info;
-    let big = info.untyped[..info.untyped_count as usize]
-        .iter()
-        .max_by_key(|b| b.size_bits)
-        .unwrap()
-        .handle;
-    if !start(&mut x.s.k, big) {
+pub(crate) fn run(_x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    if !RUNNING.load(SeqCst) {
         say!("network: no network card; the network checks are skipped");
         pass("the network (skipped: no network card)");
         return;
@@ -382,9 +403,14 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
                 "a name that does not exist got an address"
             );
             say!("network: the test internet answered (TCP and names)");
+            let timed = sleep_until(15_000, || ask(n::TIME, &[]).0 == n::OK);
+            assert!(timed, "the network did not get the time of day");
+            let (_, t) = ask(n::TIME, &[]);
+            say!("network: the time is {} s since 1970 (UTC)", t[0] / 1000);
             pass(
-                "the network: Alaya asks for an address, pings its router, keeps each program's sockets apart, and talks TCP and names with the test internet",
+                "the network: Alaya asks for an address, pings its router, keeps each program's sockets apart, and gets TCP, names and the time of day from the test internet",
             );
+            linux_on_the_network(pass);
         }
         None => {
             say!("network: no test internet on this machine; TCP and names skipped");
@@ -393,4 +419,34 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
             );
         }
     }
+}
+
+/// What the Linux test program `net` prints (`user/linux/tests/net.c`).
+const NET_SAYS: &str = "alaya.test is 10.0.2.2\n\
+the line service says: alaya-host: hello from Linux\n\
+then it finished (0)\n\
+connect without waiting: in progress, then connected\n\
+port 47999: Connection refused\n\
+nowhere.test: Name does not resolve\n\
+the clock knows the date: yes\n";
+
+fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &x| {
+        (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Check 141: a Linux program (musl) looks up a name through
+/// /etc/resolv.conf and talks TCP, through the Linux world's channel.
+fn linux_on_the_network(pass: &mut dyn FnMut(&str)) {
+    let w = crate::m8f::run_linux_words(alaya_programs::linux::NET);
+    assert!(
+        w[0] == 0 && w[1] == NET_SAYS.len() as u64 && w[2] == fnv(NET_SAYS.as_bytes()),
+        "the Linux program net ended with {} after printing {} bytes (see its lines above)",
+        w[0],
+        w[1]
+    );
+    pass(
+        "a Linux program looks up a name through Alaya, talks TCP with the test internet, connects without waiting, meets a closed port and an unknown name as on Linux, and knows the date",
+    );
 }

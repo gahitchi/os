@@ -471,14 +471,13 @@ impl<'a> Session<'a> {
             given[3] = ep;
             given[4..4 + scs.len()].copy_from_slice(&scs);
             // Its channel to the network (milestone 8b, step 4).
-            let (net, pages) = crate::m8n::linux_handles(&mut self.s.k);
-            given[lx::G_NET as usize] = net;
-            for (i, &p) in pages.iter().enumerate() {
-                shared.push((
-                    p,
-                    alaya_programs::net::CLIENT_XFER + i as u64 * 4096,
-                    map::WRITE,
-                ));
+            given[lx::G_NET as usize] = program::NOTHING;
+            if let Some((net, pages)) = crate::m8n::linux_handles(&mut self.s.k) {
+                given[lx::G_NET as usize] = net;
+                for (i, &p) in pages.iter().enumerate() {
+                    let at = alaya_programs::net::CLIENT_XFER + i as u64 * 4096;
+                    shared.push((p, at, map::WRITE));
+                }
             }
             n_given = given.len();
         }

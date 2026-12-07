@@ -31,8 +31,9 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 10] = tests!(
-    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask"
+pub const TESTS: [Test; 11] = tests!(
+    "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask",
+    "net"
 );
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
@@ -71,9 +72,9 @@ pub fn library(path: &str) -> Option<&'static [u8]> {
 
 /// Whether what a program reads from `path` is data that travels with
 /// what it writes (decision 169). Descriptions of processes and the
-/// system's own libraries are not.
+/// system's own libraries and settings are not.
 pub fn is_data(path: &str) -> bool {
-    !path.starts_with("/proc/") && !path.starts_with("/lib/")
+    !path.starts_with("/proc/") && !path.starts_with("/lib/") && !path.starts_with("/etc/")
 }
 
 /// The program file named `name` in `/bin`.
@@ -134,6 +135,8 @@ pub enum Node {
     PtyMaster(u64),
     /// The program end of a terminal pair.
     PtySlave(u64),
+    /// A socket (milestone 8b, step 4b), by the world's own number.
+    Socket(u64),
 }
 
 /// An open file, shared by the descriptors copied from one open (as
@@ -184,10 +187,20 @@ pub struct Files {
     /// Linux home files whose last descriptor closed after a write: their
     /// store file and bytes, for the world to write back.
     pub written: Vec<(u64, Vec<u8>)>,
+    /// Sockets, and the network's sockets to close (their last
+    /// descriptor closed).
+    pub sockets: BTreeMap<u64, crate::net::Socket>,
+    pub closed_sockets: Vec<u64>,
     next: u64,
 }
 
 impl Files {
+    pub fn new_socket(&mut self, s: crate::net::Socket) -> u64 {
+        self.next += 1;
+        self.sockets.insert(self.next, s);
+        self.next
+    }
+
     pub fn open_node(&mut self, node: Node, nonblock: bool) -> u64 {
         self.next += 1;
         match node {
@@ -230,6 +243,12 @@ impl Files {
         }
         let f = self.open.remove(&o).unwrap();
         let (p, read) = match f.node {
+            Node::Socket(s) => {
+                if let Some(id) = self.sockets.remove(&s).and_then(|x| x.net_id()) {
+                    self.closed_sockets.push(id);
+                }
+                return;
+            }
             Node::Home { id, data, .. } => {
                 if f.dirty {
                     self.written.push((id, data));
@@ -412,6 +431,18 @@ impl World {
             return Ok(match self.proc(p).ctty {
                 Some(id) if self.files.ptys.contains_key(&id) => Node::PtySlave(id),
                 _ => Node::Tty,
+            });
+        }
+        // Names go through Alaya (milestone 8b, step 4b, `net.rs`).
+        if path == "/etc/resolv.conf" || path == "/etc/hosts" {
+            let text: &'static [u8] = if path == "/etc/hosts" {
+                b"127.0.0.1 localhost\n::1 localhost\n"
+            } else {
+                b"nameserver 127.0.0.53\n"
+            };
+            return Ok(Node::File {
+                bytes: Bytes::Static(text),
+                path: String::from(path),
             });
         }
         if path == "/dev/ptmx" {
@@ -684,9 +715,13 @@ impl World {
         let Some(dst) = self.bytes(p, buf, len) else {
             return Ans::Now(-e::EFAULT);
         };
+        if let Node::Socket(_) = self.files.open[&o].node {
+            return self.sock_recv(p, fd, dst, 0).0;
+        }
         let f = self.files.open.get_mut(&o).unwrap();
         match &f.node {
             Node::Tty | Node::Null => Ans::Now(0),
+            Node::Socket(_) => Ans::Now(-e::EBADF),
             Node::PipeWrite(_) => Ans::Now(-e::EBADF),
             Node::Dir(_) => Ans::Now(-e::EISDIR),
             Node::Home { data, path, .. } => {
@@ -805,9 +840,19 @@ impl World {
             f.dirty = true;
             return Ans::Now(len as i64);
         }
+        if let Node::Socket(_) = self.files.open[&o].node {
+            let src = Vec::from(&*src);
+            let r = self.sock_send(p, fd, &src, None, 0);
+            if let Ans::Now(x) = r
+                && x == -e::EPIPE
+            {
+                self.post(p, crate::signals::SIGPIPE);
+            }
+            return r;
+        }
         let f = self.files.open.get(&o).unwrap();
         match &f.node {
-            Node::Home { .. } => Ans::Now(-e::EBADF),
+            Node::Home { .. } | Node::Socket(_) => Ans::Now(-e::EBADF),
             Node::Tty => {
                 self.printed(p, src);
                 Ans::Now(len as i64)
@@ -1013,6 +1058,7 @@ impl World {
             Node::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
             Node::Home { data, .. } => (S_IFREG | 0o644, data.len() as u64, 1),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
+            Node::Socket(_) => (0o140000 | 0o777, 0, 1),
             Node::File { bytes, path } => (
                 S_IFREG
                     | if path.starts_with("/bin/") || path.starts_with("/lib/") {

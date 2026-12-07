@@ -168,6 +168,18 @@ seat_devices() {
         -device virtio-tablet-pci,id=tablet0,disable-legacy=on,iommu_platform=on
 }
 
+# The network card (milestone 8b, step 4) on QEMU's user network, if this
+# QEMU has one. Keep in sync with NET_ARGS in xtask. There is no test
+# internet here, so Alaya says its conversation checks were skipped.
+net_devices() {
+    local q=qemu-system-x86_64
+    [ "$ARCH" = aarch64 ] && q=qemu-system-aarch64
+    if "$q" -netdev help 2>/dev/null | grep -qx user; then
+        printf '%s\n' -netdev user,id=net0,ipv6=off \
+            -device virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on,romfile=
+    fi
+}
+
 qemu_args() {
     if [ "$ARCH" = aarch64 ]; then
         if [ "$ACCEL" = kvm ]; then
@@ -182,6 +194,7 @@ qemu_args() {
             -drive "file=$(disk_image),if=none,id=disk0,format=raw" \
             -device virtio-blk-pci,drive=disk0,disable-legacy=on,iommu_platform=on \
             $(seat_devices) \
+            $(net_devices) \
             -drive "file=$1,if=none,id=cd0,format=raw,readonly=on" \
             -device virtio-scsi-pci,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0,bootindex=0 \
             $(stick_devices)
@@ -203,6 +216,7 @@ qemu_args() {
         -drive "file=$disk,if=none,id=disk0,format=raw" \
         -device virtio-blk-pci,drive=disk0,disable-legacy=on,iommu_platform=on \
         $(seat_devices) \
+        $(net_devices) \
         $(stick_devices) \
         -cdrom "$1"
 }

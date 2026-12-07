@@ -41,6 +41,13 @@ const BROADCAST: u32 = 0xffff_ffff;
 const UDP_QUEUE: usize = 32;
 const ARP_WAIT_MS: u64 = 3_000;
 const FIRST_PORT: u16 = 49_152;
+/// The network program's own ports: names questions, time questions.
+const MY_NAMES_PORT: u16 = 40_053;
+const MY_TIME_PORT: u16 = 40_123;
+/// Seconds from 1900 (the time protocol's start) to 1970.
+const NTP_TO_UNIX: u64 = 2_208_988_800;
+/// The time server asked by default (its address from the names server).
+const TIME_NAME: &str = "pool.ntp.org";
 
 const ETH_IP: u16 = 0x0800;
 const ETH_ARP: u16 = 0x0806;
@@ -88,6 +95,14 @@ struct Net {
     /// given up at).
     waiting: Vec<(u32, Vec<u8>, u64)>,
     socks: Vec<Option<Sock>>,
+    /// The time server (address, port; address 0: look it up), the time
+    /// of day it gave (ms since 1970, at our ms since boot), when to ask
+    /// next, and how long to wait after that.
+    time_server: (u32, u16),
+    time: Option<(u64, u64)>,
+    time_at: u64,
+    time_wait: u64,
+    time_asked: u64,
     next_port: u16,
     ip_id: u16,
     seed: u64,
@@ -135,6 +150,55 @@ fn xfer(channel: u64) -> &'static mut [u8] {
     // SAFETY: Alaya maps every channel's transfer pages here, writable,
     // before starting the network program.
     unsafe { core::slice::from_raw_parts_mut(base as *mut u8, n::XFER_BYTES) }
+}
+
+/// A names question (type A) for `name`, with id `id`.
+fn question(id: u16, name: &str) -> Vec<u8> {
+    let mut q = Vec::from(id.to_be_bytes());
+    q.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for part in name.split('.') {
+        q.push(part.len() as u8);
+        q.extend_from_slice(part.as_bytes());
+    }
+    q.extend_from_slice(&[0, 0, 1, 0, 1]);
+    q
+}
+
+/// Skip a name in a names message (labels or a pointer) from `at`.
+fn skip_name(b: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let len = *b.get(at)?;
+        if len & 0xc0 == 0xc0 {
+            return Some(at + 2);
+        }
+        if len == 0 {
+            return Some(at + 1);
+        }
+        at += 1 + usize::from(len);
+    }
+}
+
+/// The first IPv4 address in a names answer.
+fn first_address(b: &[u8]) -> Option<u32> {
+    if b.len() < 12 || b[2] & 0x80 == 0 || b[3] & 15 != 0 {
+        return None;
+    }
+    let (questions, answers) = (be16(b, 4), be16(b, 6));
+    let mut at = 12;
+    for _ in 0..questions {
+        at = skip_name(b, at)? + 4;
+    }
+    for _ in 0..answers {
+        at = skip_name(b, at)?;
+        let kind = be16(b.get(at..at + 2)?, 0);
+        let len = usize::from(be16(b.get(at + 8..at + 10)?, 0));
+        let data = b.get(at + 10..at + 10 + len)?;
+        if kind == 1 && len == 4 {
+            return Some(be32(data, 0));
+        }
+        at += 10 + len;
+    }
+    None
 }
 
 impl Net {
@@ -473,6 +537,17 @@ impl Net {
             self.dhcp_input(&b[8..], now);
             return;
         }
+        if dport == MY_NAMES_PORT {
+            if let Some(a) = first_address(&b[8..]) {
+                self.time_server.0 = a;
+                self.time_at = now;
+            }
+            return;
+        }
+        if dport == MY_TIME_PORT {
+            self.time_input(src, sport, &b[8..], now);
+            return;
+        }
         for s in self.socks.iter_mut().flatten() {
             if let What::Udp(q) = &mut s.what
                 && s.lport == dport
@@ -603,8 +678,58 @@ impl Net {
             self.dhcp_send(now);
         }
         self.waiting.retain(|w| w.2 > now);
+        if self.dhcp == Dhcp::Bound && now >= self.time_at {
+            self.ask_time(now);
+        }
         for k in 0..self.socks.len() {
             self.tcp_flush(k, now);
+        }
+    }
+
+    // ---- time ----
+
+    /// Ask for the time (or first the time server's address); again in a
+    /// while, sooner while there is no answer.
+    fn ask_time(&mut self, now: u64) {
+        self.time_at = now + self.time_wait;
+        if self.time.is_none() {
+            self.time_wait = (self.time_wait * 2).min(60_000);
+        }
+        if self.time_server.0 == 0 {
+            if self.names == 0 {
+                return;
+            }
+            let q = question(0x7469, TIME_NAME);
+            let (to, port) = (self.names, self.names_port);
+            self.send_udp(MY_NAMES_PORT, to, port, &q, now);
+            return;
+        }
+        let mut r = [0u8; 48];
+        r[0] = 0x23; // version 4, a client
+        self.time_asked = rt::now_us();
+        let (to, port) = self.time_server;
+        self.send_udp(MY_TIME_PORT, to, port, &r, now);
+    }
+
+    fn time_input(&mut self, src: u32, sport: u16, b: &[u8], now: u64) {
+        if (src, sport) != self.time_server || b.len() < 48 || b[0] & 7 != 4 || b[1] == 0 {
+            return;
+        }
+        let secs = u64::from(be32(b, 40));
+        let frac = u64::from(be32(b, 44));
+        if secs < NTP_TO_UNIX {
+            return;
+        }
+        // Half the round trip went by since the server wrote its time.
+        let half = (rt::now_us().saturating_sub(self.time_asked)) / 2000;
+        let ms = (secs - NTP_TO_UNIX) * 1000 + ((frac * 1000) >> 32) + half;
+        let first = self.time.is_none();
+        self.time = Some((ms, now));
+        // Ask again in an hour.
+        self.time_wait = 2_000;
+        self.time_at = now + 3_600_000;
+        if first {
+            say!("time: {} s since 1970, from the time server", ms / 1000);
         }
     }
 
@@ -638,6 +763,17 @@ impl Net {
                 u64::from(self.names) | u64::from(self.names_port) << 32,
                 self.mac.iter().fold(0, |a, &b| a << 8 | u64::from(b)),
             ],
+            n::TIME => match self.time {
+                Some((ms, at)) => [n::OK, ms, at, 0, 0, 0],
+                None => [n::NOT_UP, 0, 0, 0, 0, 0],
+            },
+            n::SET_TIME_SERVER if channel == n::CH_ALAYA => {
+                self.time_server = (w[0] as u32, w[1] as u16);
+                self.time = None;
+                self.time_wait = 2_000;
+                self.ask_time(now);
+                [n::OK, 0, 0, 0, 0, 0]
+            }
             n::SET_NAMES if channel == n::CH_ALAYA => {
                 self.names = w[0] as u32;
                 self.names_port = w[1] as u16;
@@ -876,6 +1012,11 @@ fn main(info: &'static StartInfo) -> ! {
         arp: Vec::new(),
         waiting: Vec::new(),
         socks: (0..SOCKETS).map(|_| None).collect(),
+        time_server: (0, 123),
+        time: None,
+        time_at: 0,
+        time_wait: 2_000,
+        time_asked: 0,
         next_port: FIRST_PORT,
         ip_id: 0,
         seed: alaya_sys::clock() | 1,

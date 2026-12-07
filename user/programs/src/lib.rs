@@ -1636,6 +1636,10 @@ pub mod linux {
     /// waits for Ctrl+C or a second line (milestone 8b, step 3b; run from
     /// the terminal, not by [`RUN`]).
     pub const ASK: u64 = 9;
+    /// Looks up a name and talks TCP with the test internet (milestone
+    /// 8b, step 4b; not in the two-world check: only Alaya's test
+    /// network knows the name).
+    pub const NET: u64 = 10;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];
@@ -1757,6 +1761,13 @@ pub mod net {
     /// Test only, from Alaya's channel: send name questions to address
     /// word 0, port word 1 instead of the one the network gave.
     pub const SET_NAMES: u64 = 8;
+    /// The time of day, once the network asked a time server (SNTP):
+    /// answer [`OK`], milliseconds since 1970 (UTC) at this program's
+    /// clock word 1 (milliseconds since boot); [`NOT_UP`] before.
+    pub const TIME: u64 = 9;
+    /// Test only, from Alaya's channel: ask the time server at address
+    /// word 0, port word 1 (now) instead of `pool.ntp.org`.
+    pub const SET_TIME_SERVER: u64 = 10;
 
     pub const TCP: u64 = 1;
     pub const UDP: u64 = 2;
