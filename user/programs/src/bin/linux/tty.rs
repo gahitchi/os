@@ -838,6 +838,7 @@ impl World {
                     0
                 }
             }
+            Node::Socket(id) => self.sock_ready(*id),
             Node::PtyMaster(id) => {
                 let pty = &self.files.ptys[id];
                 let mut r = POLLOUT;
@@ -1087,6 +1088,14 @@ impl World {
         let (id, master) = match self.files.open[&o].node {
             Node::PtyMaster(id) => (id, true),
             Node::PtySlave(id) => (id, false),
+            Node::Socket(id) if request == req::FIONREAD => {
+                let k = self.sock_waiting(id) as u32;
+                return if self.put(p, arg, &k.to_le_bytes()) {
+                    0
+                } else {
+                    -e::EFAULT
+                };
+            }
             Node::PipeRead(id) if request == req::FIONREAD => {
                 let n = self.files.pipe_state(id).0 as u32;
                 return if self.put(p, arg, &n.to_le_bytes()) {

@@ -40,6 +40,7 @@ mod m8c;
 mod m8d;
 mod m8e;
 mod m8f;
+mod m8n;
 
 alaya_sys::start_code!(main);
 

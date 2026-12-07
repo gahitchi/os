@@ -65,3 +65,9 @@ name = "linux"
 path = "src/bin/linux/main.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "network"
+path = "src/bin/network/main.rs"
+test = false
+bench = false

@@ -63,6 +63,24 @@ fn run_linux(which: u64) -> (u64, u64, u64, u64) {
     (code, printed, requests, unknown)
 }
 
+/// Run Linux test program `which`: the world's whole answer (exit code,
+/// bytes printed, their FNV-1a hash, requests, unknown requests, the
+/// rest).
+pub(crate) fn run_linux_words(which: u64) -> [u64; 6] {
+    let m = alaya_sys::ipc_call(
+        WORLD_EP.load(SeqCst),
+        &Msg::new(lx::RUN, &[which]),
+        Caps::default(),
+    )
+    .expect("the Linux world");
+    assert!(
+        m.label() == lx::DONE,
+        "the Linux world answered {}",
+        m.label()
+    );
+    m.words
+}
+
 /// As [`run_linux`], also with the processes that ended with the first
 /// one and how many sources its output came from.
 fn run_linux_all(which: u64) -> (u64, u64, u64, u64, u64, u64) {
@@ -82,6 +100,8 @@ fn run_linux_all(which: u64) -> (u64, u64, u64, u64, u64, u64) {
 }
 
 pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    // The network first: the Linux world gets its channel when it starts.
+    crate::m8n::start_network(x);
     x.start_app(role::LINUX);
 
     // ---- 127. A Linux program runs unchanged.

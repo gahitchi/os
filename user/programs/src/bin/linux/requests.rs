@@ -42,6 +42,21 @@ impl World {
             Sys::Faccessat => self.access(p, a[1]),
             Sys::Pipe => self.pipe(p, a[0], 0),
             Sys::Pipe2 => self.pipe(p, a[0], a[1]),
+            Sys::Socket => self.socket(p, a[0], a[1], a[2]),
+            Sys::Connect => return self.connect(p, a[0], a[1], a[2]),
+            Sys::Sendto => return self.sendto(p, a),
+            Sys::Recvfrom => return self.recvfrom(p, a),
+            Sys::Sendmsg => return self.sendmsg(p, a[0], a[1], a[2]),
+            Sys::Recvmsg => return self.recvmsg(p, a[0], a[1], a[2]),
+            Sys::Shutdown => self.shutdown(p, a[0], a[1]),
+            Sys::Bind => self.bind(p, a[0], a[1], a[2]),
+            Sys::Getsockname => self.sock_name(p, a[0], a[1], a[2], false),
+            Sys::Getpeername => self.sock_name(p, a[0], a[1], a[2], true),
+            Sys::Getsockopt => self.getsockopt(p, a[0], a[1], a[2], a[3], a[4]),
+            // Options are taken and change nothing yet.
+            Sys::Setsockopt => 0,
+            Sys::Listen | Sys::Accept => self.listen_or_accept(),
+            Sys::Socketpair => -crate::net::EAFNOSUPPORT,
             Sys::Dup => self.dup(p, a[0], 0, false, false),
             Sys::Dup2 => {
                 if self.ofd(p, a[0]).is_none() {
@@ -181,8 +196,17 @@ impl World {
             Sys::ClockGettime => {
                 let t = alaya_sys::clock();
                 let hz = self.clock_hz.max(1);
-                let sec = t / hz;
-                let nsec = ((t % hz) as u128 * 1_000_000_000 / hz as u128) as u64;
+                let mut sec = t / hz;
+                let mut nsec = ((t % hz) as u128 * 1_000_000_000 / hz as u128) as u64;
+                // The time of day (REALTIME, its coarse and alarm kinds,
+                // TAI), once the network knows it (milestone 8b, step 4c);
+                // until then it counts from 1970 at boot.
+                if matches!(a[0], 0 | 5 | 8 | 11)
+                    && let Some(ns) = self.realtime_ns()
+                {
+                    sec = ns / 1_000_000_000;
+                    nsec = ns % 1_000_000_000;
+                }
                 let mut b = [0u8; 16];
                 b[..8].copy_from_slice(&sec.to_le_bytes());
                 b[8..].copy_from_slice(&nsec.to_le_bytes());

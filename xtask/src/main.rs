@@ -9,6 +9,7 @@
 mod bundles;
 mod musl;
 mod ports;
+mod testnet;
 
 use std::env;
 use std::fs;
@@ -368,8 +369,9 @@ fn build_kernel(arch: Arch, release: bool) -> Result<PathBuf, String> {
 
 /// Programs the boot image carries besides the first one, all from the
 /// `alaya-programs` crate.
-const PROGRAMS: [&str; 10] = [
+const PROGRAMS: [&str; 11] = [
     "keeper", "blk1", "blk2", "disktest", "store", "gpu", "input", "desktop", "apps", "linux",
+    "network",
 ];
 
 /// Font files shipped in the boot image: text, strong, mono, fallback.
@@ -743,6 +745,16 @@ fn display_args(opts: &Options, serial: &str) -> Vec<String> {
 /// The screen card, keyboard and mouse (milestone 6), behind the IOMMU
 /// like the disk. The mouse is a "tablet": it reports where the pointer
 /// is, so it follows the host's pointer exactly.
+/// The network card (milestone 8b, step 4), behind the IOMMU, on QEMU's
+/// user network: Alaya gets 10.0.2.15 and sees this machine's loopback
+/// (the test internet, `testnet.rs`) as 10.0.2.2. No boot from it.
+const NET_ARGS: [&str; 4] = [
+    "-netdev",
+    "user,id=net0,ipv6=off",
+    "-device",
+    "virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on,romfile=",
+];
+
 const SEAT_DEVICES: [&str; 3] = [
     "virtio-gpu-pci,id=gpu0,disable-legacy=on,iommu_platform=on,xres=1280,yres=800,max_outputs=2",
     "virtio-keyboard-pci,id=kbd0,disable-legacy=on,iommu_platform=on",
@@ -782,6 +794,7 @@ fn qemu(image: &Path, opts: &Options, serial: &str) -> Result<Command, String> {
         "virtio-blk-pci,drive=disk0,disable-legacy=on,iommu_platform=on",
     ])
     .args(SEAT_DEVICES.iter().flat_map(|d| ["-device", d]))
+    .args(NET_ARGS)
     .args(stick_args(opts)?)
     .arg("-cdrom")
     .arg(image);
@@ -849,6 +862,7 @@ fn qemu_arm(image: &Path, opts: &Options, serial: &str) -> Result<Command, Strin
         ))
         .args(["-device", "virtio-scsi-pci,id=scsi0"])
         .args(["-device", "scsi-cd,drive=cd0,bus=scsi0.0,bootindex=0"])
+        .args(NET_ARGS)
         .args(stick_args(opts)?);
     let firmware = aavmf()?;
     // Firmware images built for flash must be padded to 64 MiB; the plain
@@ -912,6 +926,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
         "xtask: {what}, {mode}, {accel}, {} core(s), timeout {}s",
         opts.cpus, opts.timeout
     );
+    // The test internet the network checks talk to (milestone 8b, step 4).
+    let test_internet = opts.fault.is_none() && testnet::start();
+    let mut skipped_internet = false;
     let qmp_path = root().join(format!("build/qmp-{}.sock", std::process::id()));
     let _ = fs::remove_file(&qmp_path);
     let mut qmp: Option<Qmp> = None;
@@ -1149,6 +1166,26 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
                         missing.join(", ")
                     ));
                 }
+                if line.contains("network: no test internet") {
+                    skipped_internet = true;
+                }
+                // Alaya's time of day must be this machine's (milestone
+                // 8b, step 4c).
+                if let Some(t) = line.split("init: network: the time is ").nth(1) {
+                    let secs: u64 = t
+                        .split(' ')
+                        .next()
+                        .and_then(|x| x.parse().ok())
+                        .unwrap_or(0);
+                    let here = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    if secs.abs_diff(here) > 300 {
+                        break Err(format!(
+                            "Alaya's time of day is {secs}, this machine's {here}"
+                        ));
+                    }
+                }
                 if line.contains(PANIC_MARKER) {
                     if opts.fault.is_none() {
                         break Err("kernel panicked".to_string());
@@ -1182,7 +1219,12 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
     let _ = child.wait();
     let _ = fs::remove_file(&qmp_path);
     let label = format!("{mode}, {accel}, {} core(s)", opts.cpus);
-    let outcome = outcome.and_then(|()| two_worlds(opts.arch, &linux_out));
+    let outcome = outcome.and_then(|()| {
+        if test_internet && skipped_internet {
+            return Err("the test internet ran, but Alaya's network did not reach it".into());
+        }
+        two_worlds(opts.arch, &linux_out)
+    });
     match &outcome {
         Ok(()) => eprintln!("xtask: PASS ({label})"),
         Err(e) => eprintln!("xtask: FAIL ({label}): {e}"),
@@ -1193,6 +1235,10 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
 /// A line a Linux test program printed in Alaya's Linux world:
 /// `linux: <program>> <text>`.
 const LINUX_OUT_MARKER: &str = "linux: ";
+
+/// Linux test programs that talk to the test internet by its names
+/// (milestone 8b, step 4b): not run here.
+const ONLY_IN_ALAYA: [&str; 1] = ["net"];
 
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];
@@ -1218,6 +1264,10 @@ fn two_worlds(arch: Arch, seen: &[(String, String)]) -> Result<(), String> {
     names.sort();
     names.dedup();
     for name in names {
+        // Only Alaya's test network knows its names.
+        if ONLY_IN_ALAYA.contains(&name) {
+            continue;
+        }
         let alaya: String = seen
             .iter()
             .filter(|(n, _)| n == name)

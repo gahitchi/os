@@ -32,6 +32,7 @@ extern crate alloc;
 mod calls;
 mod files;
 mod home;
+mod net;
 mod requests;
 mod signals;
 #[allow(dead_code)]
@@ -321,6 +322,11 @@ pub struct World {
     windows: window::Windows,
     /// Linux home, if the world may reach the person's documents.
     home: Option<home::Home>,
+    /// Its channel to Alaya's network (milestone 8b, step 4b).
+    net: Option<net::Net>,
+    /// The time of day the network gave: (ms since 1970, at ms since
+    /// boot, asked at ms since boot).
+    realtime: Option<(u64, u64, u64)>,
     /// Free reply objects.
     pool: Vec<u64>,
     /// Memory pieces of ended processes, empty and ready again.
@@ -1205,6 +1211,7 @@ impl World {
         loop {
             self.hang_up();
             self.write_back();
+            self.close_sockets();
             let mut moved = false;
             for t in 0..TASKS {
                 let Some(task) = self.tasks[t].as_ref() else {
@@ -1298,6 +1305,8 @@ fn main(info: &'static StartInfo) -> ! {
         files: files::Files::default(),
         windows: window::Windows::default(),
         home: None,
+        net: None,
+        realtime: None,
         pool: Vec::new(),
         pieces: Vec::new(),
         next_pid: FIRST_PID,
@@ -1309,6 +1318,10 @@ fn main(info: &'static StartInfo) -> ! {
     let store = g + alaya_programs::desktop::APP_G_STORE;
     if alaya_sys::inspect(at(store)).is_ok_and(|i| i.is(Kind::Endpoint)) {
         w.home = Some(home::Home::new(store));
+    }
+    let net = g + lx::G_NET;
+    if alaya_sys::inspect(at(net)).is_ok_and(|i| i.is(Kind::Endpoint)) {
+        w.net = Some(net::Net::new(net));
     }
     let mut rep = w.new_rep();
     say!("the Linux world is ready ({MACHINE})");

@@ -376,6 +376,13 @@ Check 139 types into bash in the Terminal: it makes a git repository in
 commit with ripgrep; then init reads `Linux home/proj/notes.txt` as an
 ordinary document.
 
+## The network (step 4, decisions 180 to 182)
+
+Linux programs reach the internet through Alaya's network program: IPv4
+sockets, names through `/etc/resolv.conf` (127.0.0.53, passed on by
+Alaya) and the time of day. See [network.md](network.md).
+
 ## Next
 
-A simple network (virtio-net, TCP/IP, DNS, time, TLS), and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
+Every connection in the person's history and "what this app sends"
+(decision 173), then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
