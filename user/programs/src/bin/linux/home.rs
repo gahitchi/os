@@ -78,6 +78,11 @@ impl Home {
         }
     }
 
+    /// The store, as the person logged in.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// "Linux home", found or made (the Linux world's own folder).
     fn root(&self) -> Result<u64, i64> {
         if self.root.get() == 0 {

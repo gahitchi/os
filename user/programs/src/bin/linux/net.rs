@@ -10,6 +10,8 @@
 //! Not yet: listening for connections, IPv6 (programs get "address family
 //! not supported" and use IPv4), local (Unix) sockets.
 
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use alaya_programs::net as n;
@@ -62,10 +64,17 @@ pub struct Socket {
     connecting: bool,
     /// The error SO_ERROR reports once.
     pending: i64,
+    /// The program that made it, for the person's history.
+    who: String,
+    /// The last place an unconnected datagram went, for the history.
+    sent_to: Option<(u32, u16)>,
 }
 
 pub struct Net {
     ep: u64,
+    /// Names programs looked up, by the address the answer gave (the
+    /// last 256), so the history can say "github.com", not a number.
+    names: BTreeMap<u32, String>,
 }
 
 fn xfer() -> &'static mut [u8] {
@@ -75,7 +84,10 @@ fn xfer() -> &'static mut [u8] {
 
 impl Net {
     pub fn new(ep: u64) -> Net {
-        Net { ep }
+        Net {
+            ep,
+            names: BTreeMap::new(),
+        }
     }
 
     fn ask(&self, label: u64, w: &[u64]) -> (u64, [u64; 6]) {
@@ -167,6 +179,7 @@ impl World {
         if self.net.is_none() {
             return -EAFNOSUPPORT;
         }
+        let who = self.proc(p).name.clone();
         let id = self.files.new_socket(Socket {
             stream,
             id: None,
@@ -174,6 +187,8 @@ impl World {
             port: 0,
             connecting: false,
             pending: 0,
+            who,
+            sent_to: None,
         });
         let o = self
             .files
@@ -338,6 +353,9 @@ impl World {
             Ok(id) => id,
             Err(x) => return Ans::Now(x),
         };
+        if let Ok((_, s)) = self.sock_of(p, fd) {
+            s.sent_to = Some(dest);
+        }
         let net = self.net.as_ref().unwrap();
         if dest == STUB {
             dest = net.names();
@@ -402,6 +420,8 @@ impl World {
         let mut from = (w[1] as u32, w[2] as u16);
         if from == net.names() {
             from = STUB;
+            let answer = Vec::from(&dst[..k]);
+            self.note_names(&answer);
         }
         (Ans::Now(k as i64), Some(from))
     }
@@ -643,12 +663,47 @@ impl World {
             .map_or(0, |st| st.waiting)
     }
 
-    /// Close the network's side of sockets whose last descriptor closed.
+    /// Remember the names in a names answer that passed through.
+    fn note_names(&mut self, b: &[u8]) {
+        let Some(net) = self.net.as_mut() else { return };
+        let Some((name, addrs)) = names_answer(b) else {
+            return;
+        };
+        for a in addrs {
+            if net.names.len() >= 256 {
+                net.names.pop_first();
+            }
+            net.names.insert(a, name.clone());
+        }
+    }
+
+    /// Close the network's side of sockets whose last descriptor closed,
+    /// and write each connection in the person's history (decision 183).
     pub fn close_sockets(&mut self) {
-        let gone: Vec<u64> = core::mem::take(&mut self.files.closed_sockets);
-        if let Some(net) = &self.net {
-            for id in gone {
-                net.ask(n::CLOSE, &[id]);
+        let gone: Vec<Socket> = core::mem::take(&mut self.files.closed_sockets);
+        let Some(net) = &self.net else { return };
+        for s in gone {
+            let Some(id) = s.id else { continue };
+            let (r, w) = net.ask(n::COUNTS, &[id]);
+            net.ask(n::CLOSE, &[id]);
+            let Some((ip, port)) = s.peer.or(s.sent_to) else {
+                continue;
+            };
+            let (sent, got) = if r == n::OK { (w[0], w[1]) } else { (0, 0) };
+            if !s.stream && sent == 0 {
+                continue;
+            }
+            let (ip, port, name) = if (ip, port) == STUB {
+                let (a, p) = net.names();
+                (a, p, String::from("names"))
+            } else {
+                (ip, port, net.names.get(&ip).cloned().unwrap_or_default())
+            };
+            let kind = if s.stream { n::TCP } else { n::UDP } as u8;
+            if let Some(home) = &self.home {
+                let _ = home
+                    .store()
+                    .connected(ip, port, kind, sent, got, &s.who, &name);
             }
         }
     }
@@ -683,4 +738,49 @@ impl Socket {
     pub fn net_id(&self) -> Option<u64> {
         self.id
     }
+}
+
+/// The name asked and the IPv4 addresses in a names answer.
+fn names_answer(b: &[u8]) -> Option<(String, Vec<u32>)> {
+    let be16 =
+        |at: usize| -> Option<u16> { Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?])) };
+    if b.len() < 12 || b[2] & 0x80 == 0 || be16(4)? != 1 {
+        return None;
+    }
+    let mut name = String::new();
+    let mut at = 12;
+    while *b.get(at)? != 0 {
+        let len = usize::from(b[at]);
+        if len & 0xc0 != 0 {
+            return None;
+        }
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(core::str::from_utf8(b.get(at + 1..at + 1 + len)?).ok()?);
+        at += 1 + len;
+    }
+    at += 5;
+    let mut addrs = Vec::new();
+    for _ in 0..be16(6)? {
+        // The answer's name: a pointer or labels.
+        loop {
+            let l = *b.get(at)?;
+            if l & 0xc0 == 0xc0 {
+                at += 2;
+                break;
+            }
+            at += 1 + usize::from(l);
+            if l == 0 {
+                break;
+            }
+        }
+        let (kind, len) = (be16(at)?, usize::from(be16(at + 8)?));
+        if kind == 1 && len == 4 {
+            let d = b.get(at + 10..at + 14)?;
+            addrs.push(u32::from_be_bytes([d[0], d[1], d[2], d[3]]));
+        }
+        at += 10 + len;
+    }
+    Some((name, addrs))
 }

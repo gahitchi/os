@@ -29,6 +29,7 @@ pub use alaya_crypto as crypto;
 pub mod again;
 pub mod answers;
 pub mod backup;
+pub mod connections;
 pub mod disk;
 pub mod finish;
 pub mod format;
@@ -327,6 +328,8 @@ const H_APPS: u64 = 4;
 const H_NAME: u64 = 5;
 /// An answer an app was given instead of the data (`answers.rs`).
 pub(crate) const H_ANSWER: u64 = 6;
+/// A connection to the internet (`connections.rs`): two values each.
+pub(crate) const H_CONNECT: u64 = 7;
 /// The one-undo list (`history.rs`), after every commit's records.
 const H_ACT: u64 = 1 << 62;
 fn k_hist(cn: u64, kind: u64, seq: u64) -> Key {
@@ -480,6 +483,8 @@ struct Branch {
     reads: BTreeSet<Read>,
     /// Answers given since the last commit (`answers.rs`).
     answered: Vec<answers::Answered>,
+    /// Connections made since the last commit (`connections.rs`).
+    connections: Vec<connections::Connection>,
     /// File blocks written since the last commit.
     dirty: BTreeMap<(FileId, u64), Box<Block>>,
     /// Something changed since the last commit.
@@ -516,6 +521,7 @@ impl Branch {
             changes: BTreeMap::new(),
             reads: BTreeSet::new(),
             answered: Vec::new(),
+            connections: Vec::new(),
             dirty: BTreeMap::new(),
             touched: true,
             docs_changed: true,
@@ -856,6 +862,7 @@ impl<D: Disk> Store<D> {
             changes: BTreeMap::new(),
             reads: BTreeSet::new(),
             answered: Vec::new(),
+            connections: Vec::new(),
             dirty: BTreeMap::new(),
             touched: false,
             docs_changed: false,
@@ -2349,6 +2356,13 @@ impl<D: Disk> Store<D> {
                 k_hist(cn, H_ANSWER, seq as u64),
                 words(&[a.app, a.file.0, a.question.code(), a.value as u64]),
             )?;
+        }
+        for (seq, c) in core::mem::take(&mut b.connections).into_iter().enumerate() {
+            let [n, t] = connections::values(&c);
+            b.hist
+                .insert(dev, &b.keys, k_hist(cn, H_CONNECT, 2 * seq as u64), n)?;
+            b.hist
+                .insert(dev, &b.keys, k_hist(cn, H_CONNECT, 2 * seq as u64 + 1), t)?;
         }
         b.hist
             .insert(dev, &b.keys, k_hist(cn, H_INFO, 0), words(&[now]))?;

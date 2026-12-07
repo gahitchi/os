@@ -190,7 +190,7 @@ pub struct Files {
     /// Sockets, and the network's sockets to close (their last
     /// descriptor closed).
     pub sockets: BTreeMap<u64, crate::net::Socket>,
-    pub closed_sockets: Vec<u64>,
+    pub closed_sockets: Vec<crate::net::Socket>,
     next: u64,
 }
 
@@ -244,8 +244,8 @@ impl Files {
         let f = self.open.remove(&o).unwrap();
         let (p, read) = match f.node {
             Node::Socket(s) => {
-                if let Some(id) = self.sockets.remove(&s).and_then(|x| x.net_id()) {
-                    self.closed_sockets.push(id);
+                if let Some(x) = self.sockets.remove(&s).filter(|x| x.net_id().is_some()) {
+                    self.closed_sockets.push(x);
                 }
                 return;
             }

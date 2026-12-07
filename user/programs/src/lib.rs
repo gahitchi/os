@@ -697,6 +697,19 @@ pub mod files {
     /// of the person's documents until it closes (decision 71). Outside
     /// tasks it always does (decision 40).
     pub const ALL_FILES: u64 = 92;
+    /// Connections in the person's history (milestone 8b, step 4d;
+    /// decision 183).
+    /// CONNECTED: address, port | kind << 16 ([`net`](super::net)'s TCP
+    /// or UDP), bytes sent, bytes received; in the transfer pages which
+    /// program (8 bytes) and the name it looked up (32 bytes). Any app,
+    /// for its own connections.
+    pub const CONNECTED: u64 = 93;
+    /// CONNECTIONS: before (a moment; 0: the newest), most → n; entries
+    /// of [`CONNECTION_BYTES`] in the transfer pages: moment, time, app,
+    /// address | port << 32 | kind << 48, sent, received, the program (8
+    /// bytes), the name (32 bytes). Alaya's own programs only.
+    pub const CONNECTIONS: u64 = 94;
+    pub const CONNECTION_BYTES: usize = 88;
     pub const ANSWERS_PER_DAY: u64 = 10;
     /// A question on Alaya's fixed list.
     pub const fn question_ok(q: u64) -> bool {
@@ -1768,6 +1781,9 @@ pub mod net {
     /// Test only, from Alaya's channel: ask the time server at address
     /// word 0, port word 1 (now) instead of `pool.ntp.org`.
     pub const SET_TIME_SERVER: u64 = 10;
+    /// Socket word 0: answer [`OK`], bytes the caller sent on it, bytes
+    /// it received (for the person's history).
+    pub const COUNTS: u64 = 11;
 
     pub const TCP: u64 = 1;
     pub const UDP: u64 = 2;

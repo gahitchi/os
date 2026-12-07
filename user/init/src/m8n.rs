@@ -15,6 +15,7 @@
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 use alaya_programs::driver::bar_page;
+use alaya_programs::files::{self as fs, st};
 use alaya_programs::net as n;
 use alaya_sys::abi::{map, rights};
 use alaya_sys::program::{self, Parent, Slots, Spec};
@@ -343,7 +344,7 @@ fn names(name: &str) -> Option<u64> {
     answer
 }
 
-pub(crate) fn run(_x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     if !RUNNING.load(SeqCst) {
         say!("network: no network card; the network checks are skipped");
         pass("the network (skipped: no network card)");
@@ -411,6 +412,7 @@ pub(crate) fn run(_x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
                 "the network: Alaya asks for an address, pings its router, keeps each program's sockets apart, and gets TCP, names and the time of day from the test internet",
             );
             linux_on_the_network(pass);
+            connections_in_history(x, pass);
         }
         None => {
             say!("network: no test internet on this machine; TCP and names skipped");
@@ -448,5 +450,104 @@ fn linux_on_the_network(pass: &mut dyn FnMut(&str)) {
     );
     pass(
         "a Linux program looks up a name through Alaya, talks TCP with the test internet, connects without waiting, meets a closed port and an unknown name as on Linux, and knows the date",
+    );
+}
+
+/// One entry of [`fs::CONNECTIONS`]: (app, address, port, kind, sent,
+/// received, program, name).
+type Entry = (u64, u32, u16, u8, u64, u64, [u8; 8], [u8; 32]);
+
+fn entry(b: &[u8], i: usize) -> Entry {
+    let at = fs::CONNECTION_BYTES * i;
+    let w = |k: usize| u64::from_le_bytes(b[at + 8 * k..at + 8 * k + 8].try_into().unwrap());
+    let a = w(3);
+    let mut who = [0u8; 8];
+    let mut name = [0u8; 32];
+    who.copy_from_slice(&b[at + 48..at + 56]);
+    name.copy_from_slice(&b[at + 56..at + 88]);
+    (
+        w(2),
+        a as u32,
+        (a >> 32) as u16,
+        (a >> 48) as u8,
+        w(4),
+        w(5),
+        who,
+        name,
+    )
+}
+
+fn text<const N: usize>(b: &[u8; N]) -> &str {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(N);
+    core::str::from_utf8(&b[..end]).unwrap_or("?")
+}
+
+/// Check 142 (decision 183): the Linux program's connections are in the
+/// person's history: which program, where (with the name it looked up),
+/// and how many bytes went each way.
+fn connections_in_history(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    let me = x.files();
+    let linux = fs::app_id(alaya_programs::desktop::role::LINUX);
+    let fetch = |all: &mut [Entry; 16]| -> usize {
+        me.call(fs::SAVE, &[]);
+        let r = me.call(fs::CONNECTIONS, &[0, 16]);
+        if r[0] != st::OK {
+            return 0;
+        }
+        let count = (r[1] as usize).min(16);
+        for (i, e) in all.iter_mut().enumerate().take(count) {
+            *e = entry(me.buf(), i);
+        }
+        count
+    };
+    let the_line = |e: &Entry| e.2 == 47001 && e.4 > 0;
+    let seen = sleep_until(10_000, || {
+        let mut all = [(0, 0, 0, 0, 0, 0, [0u8; 8], [0u8; 32]); 16];
+        let count = fetch(&mut all);
+        all[..count].iter().any(the_line)
+    });
+    let mut all = [(0, 0, 0, 0, 0, 0, [0u8; 8], [0u8; 32]); 16];
+    let count = fetch(&mut all);
+    let found = &all[..count];
+    for e in found {
+        let a = dotted(u64::from(e.1));
+        say!(
+            "network: history: {} ({}) {} {}.{}.{}.{}:{} \"{}\", sent {} got {}",
+            text(&e.6),
+            e.0,
+            if e.3 == n::TCP as u8 { "TCP" } else { "UDP" },
+            a[0],
+            a[1],
+            a[2],
+            a[3],
+            e.2,
+            text(&e.7),
+            e.4,
+            e.5
+        );
+    }
+    assert!(seen, "the Linux program's connection is not in the history");
+    let line = found.iter().find(|e| the_line(e)).unwrap();
+    assert!(
+        line.0 == linux
+            && line.1 == HOST as u32
+            && line.3 == n::TCP as u8
+            && (line.4, line.5) == (17, 29)
+            && text(&line.6) == "net"
+            && text(&line.7) == "alaya.test",
+        "the history has the wrong connection"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|e| e.0 == linux && e.3 == n::UDP as u8 && text(&e.7) == "names"),
+        "the Linux program's name lookups are not in the history"
+    );
+    assert!(
+        found.iter().any(|e| e.2 == 47999 && e.4 == 0),
+        "the refused connection is not in the history"
+    );
+    pass(
+        "every connection is written in the person's history: which program, where and under which name, and how many bytes each way",
     );
 }

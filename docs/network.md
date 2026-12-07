@@ -64,6 +64,20 @@ the network has it.
 Not yet: listening and accepting, local (Unix) sockets, IPv6 sockets
 (programs get "address family not supported" and use IPv4).
 
+## Connections in your history (decision 183)
+
+When a Linux program's socket closes, the Linux world asks the network
+how many bytes went each way (`COUNTS`) and writes the connection into
+the person's history through its store channel (`fs::CONNECTED`): the
+program's name, the address and port, the name it looked up for that
+address (learned from the names answers it passed on; lookups themselves
+are written as `names`), TCP or UDP, and the bytes. The store keeps them
+in the moment they were committed in, two history values each
+(`store/src/connections.rs`), so they are encrypted, kept and thinned
+with the rest of the history. An app can write only its own; only the
+desktop and init can read them (`fs::CONNECTIONS`, newest first). Boot
+check 142 reads back the Linux test program's connections.
+
 ## The test internet
 
 `cargo xtask test` runs three small services on the test machine's own

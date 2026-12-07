@@ -19,6 +19,7 @@ use alaya_programs::files::{self as fs, st};
 use alaya_programs::{keeper as k, status};
 use alaya_store::again::ReadThen;
 use alaya_store::answers::Question;
+use alaya_store::connections::Connection;
 use alaya_store::disk::{Disk, IoError};
 use alaya_store::format::Block;
 use alaya_store::grants::{Access, Lasts};
@@ -509,7 +510,8 @@ impl Server<'_> {
             | fs::JOB
             | fs::JOB_DONE
             | fs::ANSWER
-            | fs::SAVED_GAMES => Ok(None),
+            | fs::SAVED_GAMES
+            | fs::CONNECTED => Ok(None),
             fs::WRITE | fs::TRUNCATE | fs::AS_OF | fs::SAVE_VERSIONS | fs::READ_PAST => {
                 need(s, w[0], true).map(|_| None)
             }
@@ -1153,6 +1155,49 @@ impl Server<'_> {
                     put_words(buf, 8 * i, &[f.0]);
                 }
                 alloc::vec![code, files.len() as u64]
+            }
+            fs::CONNECTED => {
+                let b = xfer(ch);
+                let mut c = Connection {
+                    app,
+                    ip: w[0] as u32,
+                    port: w[1] as u16,
+                    kind: (w[1] >> 16) as u8,
+                    sent: w[2],
+                    got: w[3],
+                    who: [0; 8],
+                    name: [0; 32],
+                };
+                c.who.copy_from_slice(&b[..8]);
+                c.name.copy_from_slice(&b[8..40]);
+                s.record_connection(p, app, c)?;
+                alloc::vec![]
+            }
+            fs::CONNECTIONS => {
+                if app != fs::DESKTOP_APP && app != fs::INIT_APP {
+                    return Err(Error::BadRequest);
+                }
+                let max = (w[1] as usize).min(fs::XFER_BYTES / fs::CONNECTION_BYTES);
+                let l = s.connections(p, w[0], max)?;
+                let buf = xfer(ch);
+                for (i, (cn, time, c)) in l.iter().enumerate() {
+                    let at = fs::CONNECTION_BYTES * i;
+                    put_words(
+                        buf,
+                        at,
+                        &[
+                            *cn,
+                            *time,
+                            c.app,
+                            u64::from(c.ip) | u64::from(c.port) << 32 | u64::from(c.kind) << 48,
+                            c.sent,
+                            c.got,
+                        ],
+                    );
+                    buf[at + 48..at + 56].copy_from_slice(&c.who);
+                    buf[at + 56..at + 88].copy_from_slice(&c.name);
+                }
+                alloc::vec![l.len() as u64]
             }
             fs::ALL_FILES => {
                 if app != fs::DESKTOP_APP && app != fs::INIT_APP {
