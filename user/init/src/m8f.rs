@@ -168,4 +168,15 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     pass(
         "a Linux program that shares its libraries starts: musl's loader places it anywhere, loads the C library and a second library from /lib, links them, runs their start code, and finds them again when asked",
     );
+
+    // ---- 136. Terminals (milestone 8b, step 3a).
+    let (code, printed, requests, unknown, left, _) = run_linux_all(lx::PTY);
+    say!("pty: exit {code}, {printed} bytes, {requests} requests, {unknown} unknown");
+    assert!(code == 0, "pty ended with {code}");
+    assert!(unknown == 0, "pty asked for {unknown} unknown things");
+    assert!(printed > 1500, "pty printed only {printed} bytes");
+    assert!(left == 0, "{left} processes outlived pty");
+    pass(
+        "a Linux program drives a terminal pair: line editing, echo, Ctrl+D, Ctrl+C reaching only the program in front, raw mode, window size, waiting on typing, a closed window",
+    );
 }

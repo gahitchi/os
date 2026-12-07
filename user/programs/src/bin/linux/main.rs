@@ -33,6 +33,7 @@ mod calls;
 mod files;
 mod requests;
 mod signals;
+mod tty;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -86,6 +87,7 @@ pub mod e {
     pub const ENOENT: i64 = 2;
     pub const ESRCH: i64 = 3;
     pub const EINTR: i64 = 4;
+    pub const EIO: i64 = 5;
     pub const EBADF: i64 = 9;
     pub const ECHILD: i64 = 10;
     pub const EAGAIN: i64 = 11;
@@ -96,6 +98,7 @@ pub mod e {
     pub const EINVAL: i64 = 22;
     pub const EMFILE: i64 = 24;
     pub const ENOTTY: i64 = 25;
+    pub const ENOSPC: i64 = 28;
     pub const ESPIPE: i64 = 29;
     pub const EROFS: i64 = 30;
     pub const EPIPE: i64 = 32;
@@ -167,6 +170,11 @@ pub struct Proc {
     pid: u64,
     ppid: u64,
     job: usize,
+    /// Its process group and session (job control, milestone 8b, step 3a).
+    pgid: u64,
+    sid: u64,
+    /// Its controlling terminal (a terminal pair), if any.
+    ctty: Option<u64>,
     /// Its short name (what `ps` shows).
     name: String,
     /// The program file it runs.
@@ -226,6 +234,9 @@ pub enum Block {
     Futex { addr: u64, until: u64 },
     /// A sleep until the clock reaches `until`.
     Sleep { until: u64 },
+    /// As [`Block::Retry`], but only until the clock reaches `until`
+    /// (poll, select and terminal reads with a time limit).
+    Until { until: u64 },
 }
 
 /// A request that waits for its answer.
@@ -766,6 +777,9 @@ impl World {
             pid,
             ppid,
             job,
+            pgid: pid,
+            sid: pid,
+            ctty: None,
             name: files::base_name(exe),
             exe: String::from(exe),
             argv: Vec::new(),
@@ -887,6 +901,7 @@ impl World {
         for t in self.tasks_of(p) {
             self.drop_task(t, false);
         }
+        self.leave_terminal(p);
         let fds = core::mem::take(&mut self.proc_mut(p).fds);
         for fd in fds.into_iter().flatten() {
             self.files.close(fd.ofd);
@@ -1096,6 +1111,7 @@ impl World {
     /// Ask every waiting request again, until nothing changes.
     fn settle(&mut self) {
         loop {
+            self.hang_up();
             let mut moved = false;
             for t in 0..TASKS {
                 let Some(task) = self.tasks[t].as_ref() else {
@@ -1104,7 +1120,7 @@ impl World {
                 let Some(w) = task.waiting.as_ref() else {
                     continue;
                 };
-                if !matches!(w.block, Block::Retry) {
+                if !matches!(w.block, Block::Retry | Block::Until { .. }) {
                     continue;
                 }
                 let (nr, args) = (w.nr, w.args);
@@ -1132,6 +1148,15 @@ impl World {
             };
             match w.block {
                 Block::Sleep { until } if until <= now => self.finish(t, 0),
+                Block::Until { until } if until <= now => {
+                    let (nr, args) = (w.nr, w.args);
+                    let r = match self.request(t, nr, args) {
+                        Ans::Now(r) => r,
+                        Ans::Wait(_) => self.timed_out(t, nr, args),
+                        Ans::Gone => continue,
+                    };
+                    self.finish(t, r);
+                }
                 Block::Futex { until, .. } if until != 0 && until <= now => {
                     self.finish(t, -e::ETIMEDOUT)
                 }

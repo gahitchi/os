@@ -232,7 +232,64 @@ built with it is started directly (`ld-musl-<arch>.so.1 --library-path .
 ./shared one two`), which musl supports, and the output must again match
 byte for byte.
 
+## Terminals (step 3a, decision 176)
+
+A shell, an editor or Claude Code expects a *terminal*: something that
+passes typing on, echoes it, turns Ctrl+C into a signal and knows the
+window size. Linux makes one with a terminal pair (a pseudo-terminal):
+the window end (`/dev/ptmx`, the master) belongs to whatever shows the
+terminal, the program end (`/dev/pts/N`, the slave) to the programs in
+it. The Linux world now has them, in `user/programs/src/bin/linux/tty.rs`:
+
+- Opening `/dev/ptmx` makes a new pair; `TIOCGPTN` names its number,
+  `TIOCSPTLCK` unlocks it, and `/dev/pts/N` then opens its program end
+  (musl's `posix_openpt`, `unlockpt` and `ptsname` work unchanged).
+- Between the two ends sits Linux's line editor. In line mode it keeps
+  the line being typed and hands it over at Enter: Backspace, Ctrl+U
+  (the whole line), Ctrl+W (a word), Ctrl+V (the next key as it is),
+  Ctrl+R (show the line again) and Ctrl+D (end of input on an empty
+  line). It echoes typing, control keys as `^C`, erases with `\b \b`,
+  and turns Enter into a new line. Ctrl+C, Ctrl+\ and Ctrl+Z become
+  SIGINT, SIGQUIT and SIGTSTP for the process group in front, and
+  throw away what was typed and not yet shown. In raw mode every key
+  goes through as it is, with Linux's minimum count and time limit
+  (`VMIN`, `VTIME`). Ctrl+S and Ctrl+Q stop and restart output.
+- What a program prints goes to the window with new lines as Enter and
+  new line (`\r\n`), as on Linux.
+- Settings (`TCGETS`, `TCSETS*`, the 36-byte `struct termios` Linux's
+  own requests use), the window size (`TIOCGWINSZ`, `TIOCSWINSZ`, which
+  sends SIGWINCH to the group in front), bytes waiting (`FIONREAD`),
+  flushing (`TCFLSH`).
+- Process groups and sessions are real now: `setsid`, `setpgid`,
+  `getpgid`, `getpgrp`, `getsid`, and `kill` of a group. A session
+  leader takes a terminal with `TIOCSCTTY` (or by opening one without
+  `O_NOCTTY`), sets the group in front with `TIOCSPGRP`, and `/dev/tty`
+  is then that terminal (a program Alaya started has the screen). When
+  the leader ends, the group in front hears SIGHUP; when the window end
+  closes, the leader hears SIGHUP, the program end reads the end and its
+  writes fail with `EIO`; when the program end closes, the window end
+  reads what was left, then `EIO`.
+- Waiting on many descriptors: `poll`, `ppoll`, `select` and `pselect6`,
+  with time limits, for pipes, terminals and files. A wait with a time
+  limit is asked again on every change, and answered "nothing" when the
+  clock passes the limit.
+- A terminal carries what went into it, like a pipe (decision 169).
+
+Not yet: a background program that reads or writes its terminal is not
+stopped (SIGTTIN, SIGTTOU); ppoll's and pselect6's own signal mask is
+not applied; the window end shares the program end's settings.
+
+The test program `pty` (built with musl) opens a pair and checks the
+start settings, a printed line, typing with a mistake, two lines at
+once, Ctrl+U, Ctrl+D, Ctrl+C reaching only a child that took the terminal
+for its own session, the window size, raw mode with `poll`, `select` and
+`FIONREAD`, a read with no minimum, a closed window and a closed program
+end. It prints what each end saw, control bytes spelled out, and the
+two-world check compares that byte for byte with real Linux (check 136).
+
 ## Next
 
-Files in Linux home (a folder in your documents, with history and undo),
-pseudo-terminals in the terminal, a simple network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
+The terminal app runs Linux programs in a terminal pair, then bash, git
+and ripgrep fetched by GitHub's machines at fixed versions; files in
+Linux home (a folder in your documents, with history and undo), a simple
+network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).

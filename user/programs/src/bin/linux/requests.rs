@@ -78,18 +78,19 @@ impl World {
             }
             Sys::Mprotect => self.mprotect(p, a[0], a[1], a[2]),
             Sys::Madvise => 0,
-            Sys::Ioctl => {
-                if self.ofd(p, a[0]).is_some() {
-                    -e::ENOTTY
-                } else {
-                    -e::EBADF
-                }
-            }
+            Sys::Ioctl => self.ioctl(p, a[0], a[1], a[2]),
+            Sys::Poll => return self.poll_ms(p, a[0], a[1], a[2] as i32 as i64),
+            Sys::Ppoll => return self.ppoll(p, a[0], a[1], a[2]),
+            Sys::Select => return self.select_tv(p, a),
+            Sys::Pselect6 => return self.pselect(p, a),
             Sys::Getpid => self.proc(p).pid as i64,
             Sys::Getppid => self.proc(p).ppid as i64,
             Sys::Gettid => self.task(t).tid as i64,
-            Sys::Getpgid | Sys::Setsid => self.proc(p).pid as i64,
-            Sys::Setpgid => 0,
+            Sys::Getpgid => self.getpgid(p, a[0]),
+            Sys::Getpgrp => self.proc(p).pgid as i64,
+            Sys::Getsid => self.getsid(p, a[0]),
+            Sys::Setsid => self.setsid(p),
+            Sys::Setpgid => self.setpgid(p, a[0], a[1] as i32 as i64),
             Sys::Getuid => 1000,
             Sys::SetTidAddress => {
                 self.task_mut(t).clear_tid = a[0];
@@ -408,6 +409,9 @@ impl World {
             child.brk = pr.brk;
             child.mmap_next = pr.mmap_next;
             child.sources = pr.sources.clone();
+            child.pgid = pr.pgid;
+            child.sid = pr.sid;
+            child.ctty = pr.ctty;
         }
         child.fds = self.copy_fds(p);
         self.procs[c] = Some(child);

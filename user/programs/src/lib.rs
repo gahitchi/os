@@ -1623,6 +1623,9 @@ pub mod linux {
     /// Movable, and sharing its libraries (musl's `libc.so` and
     /// `libgreet.so`) through musl's loader (milestone 8b, step 2c).
     pub const SHARED: u64 = 7;
+    /// Drives a terminal pair: typing, line editing, Ctrl+C, raw mode
+    /// (milestone 8b, step 3a).
+    pub const PTY: u64 = 8;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];
