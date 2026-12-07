@@ -379,9 +379,16 @@ pub fn run(info: &BootInfo, big: u64, first_free: u64, seconds: u64) {
         next: first_free,
     };
     k.ut = k.slot();
-    if alaya_sys::retype(big, Kind::Untyped, 23, 1, k.at(k.ut)).is_err() {
-        alaya_sys::retype(big, Kind::Untyped, 22, 1, k.at(k.ut)).unwrap();
-    }
+    // 8 MiB, else 4 MiB: from the big block, else from any other block
+    // with room (the apps' blocks are aligned to their size, so the big
+    // block can run short of a whole 8 MiB while memory is left).
+    let blocks = &info.untyped[..info.untyped_count as usize];
+    let got = [23u8, 22].iter().any(|&bits| {
+        core::iter::once(big)
+            .chain(blocks.iter().filter(|b| b.handle != big).map(|b| b.handle))
+            .any(|from| alaya_sys::retype(from, Kind::Untyped, bits, 1, k.at(k.ut)).is_ok())
+    });
+    assert!(got, "no 4 MiB left for the fuzzer");
     let ctl = info.sched_control;
     let fuzzers = info.cores.min(MAX_FUZZERS);
     say!(
