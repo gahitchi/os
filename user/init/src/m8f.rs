@@ -308,4 +308,47 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     pass(
         "real bash 5.3, git 2.51 and ripgrep 16, built from source at fixed versions, run in the terminal: bash answers, lists a folder, redirects input and pipes programs together",
     );
+
+    // ---- 139. Linux home (milestone 8b, step 3d).
+    assert!(
+        x.keys("bash{enter}", || log_ends(&term, "$ "), slow),
+        "bash did not start again"
+    );
+    assert!(
+        x.keys(
+            "cd /home && git init -q proj && cd proj && printf 'hello from Linux\\n' > notes.txt && echo \"read: $(< notes.txt)\"{enter}",
+            || log_has(&term, "\nread: hello from Linux\n"),
+            slow
+        ),
+        "a file written in Linux home did not read back"
+    );
+    // git keeps its objects under names longer than Alaya's store keeps.
+    assert!(
+        x.keys(
+            "git add notes.txt && git -c user.name=Ana -c user.email=ana@example.org commit -q -m first && git log --oneline | rg -c first{enter}",
+            || log_has(&term, "\n1\n"),
+            slow
+        ),
+        "git did not commit in Linux home"
+    );
+    assert!(
+        x.keys("exit{enter}", || log_ends(&term, "[exit 0]\n"), slow),
+        "bash did not end"
+    );
+    // The file is one of the person's documents.
+    let me = x.files();
+    let docs = me.root(fs::DOCS);
+    let note = me
+        .lookup(docs, "Linux home")
+        .and_then(|h| me.lookup(h, "proj"))
+        .and_then(|d| me.lookup(d, "notes.txt"));
+    let mut b = [0u8; 64];
+    let n = note.and_then(|f| me.read_at(f, 0, &mut b)).unwrap_or(0);
+    assert!(
+        &b[..n] == b"hello from Linux\n",
+        "notes.txt is not in the documents' Linux home"
+    );
+    pass(
+        "Linux home is a folder in your documents: bash writes a file there, git makes a repository and commits it (long names kept), and the file is a document of yours",
+    );
 }

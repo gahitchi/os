@@ -31,8 +31,12 @@ extern crate alloc;
 
 mod calls;
 mod files;
+mod home;
 mod requests;
 mod signals;
+#[allow(dead_code)]
+#[path = "../../../../apps/src/store.rs"]
+mod store;
 mod tty;
 mod window;
 
@@ -98,6 +102,8 @@ pub mod e {
     pub const ENODEV: i64 = 19;
     pub const EINVAL: i64 = 22;
     pub const EMFILE: i64 = 24;
+    pub const EEXIST: i64 = 17;
+    pub const EXDEV: i64 = 18;
     pub const ENOTDIR: i64 = 20;
     pub const EISDIR: i64 = 21;
     pub const ENOTTY: i64 = 25;
@@ -108,6 +114,8 @@ pub mod e {
     pub const ERANGE: i64 = 34;
     pub const ENAMETOOLONG: i64 = 36;
     pub const ENOSYS: i64 = 38;
+    pub const ENOTEMPTY: i64 = 39;
+    pub const EFBIG: i64 = 27;
     pub const ETIMEDOUT: i64 = 110;
 }
 
@@ -311,6 +319,8 @@ pub struct World {
     files: files::Files,
     /// The terminal app's sessions (milestone 8b, step 3b).
     windows: window::Windows,
+    /// Linux home, if the world may reach the person's documents.
+    home: Option<home::Home>,
     /// Free reply objects.
     pool: Vec<u64>,
     /// Memory pieces of ended processes, empty and ready again.
@@ -1194,6 +1204,7 @@ impl World {
     fn settle(&mut self) {
         loop {
             self.hang_up();
+            self.write_back();
             let mut moved = false;
             for t in 0..TASKS {
                 let Some(task) = self.tasks[t].as_ref() else {
@@ -1224,6 +1235,10 @@ impl World {
     /// The clock ticked: sleeps and futex waits that ran out end.
     fn tick(&mut self) {
         let now = alaya_sys::clock();
+        let per_ms = self.ticks_for(1_000_000).max(1);
+        if let Some(h) = self.home.as_mut() {
+            h.save_if_due(now, per_ms, false);
+        }
         for t in 0..TASKS {
             let Some(w) = self.tasks[t].as_ref().and_then(|x| x.waiting.as_ref()) else {
                 continue;
@@ -1282,6 +1297,7 @@ fn main(info: &'static StartInfo) -> ! {
         jobs: Vec::new(),
         files: files::Files::default(),
         windows: window::Windows::default(),
+        home: None,
         pool: Vec::new(),
         pieces: Vec::new(),
         next_pid: FIRST_PID,
@@ -1289,6 +1305,11 @@ fn main(info: &'static StartInfo) -> ! {
         clock_hz: info.clock_hz,
         seed: alaya_sys::clock() | 1,
     };
+    // Linux home: through the store, as the person logged in.
+    let store = g + alaya_programs::desktop::APP_G_STORE;
+    if alaya_sys::inspect(at(store)).is_ok_and(|i| i.is(Kind::Endpoint)) {
+        w.home = Some(home::Home::new(store));
+    }
     let mut rep = w.new_rep();
     say!("the Linux world is ready ({MACHINE})");
     loop {

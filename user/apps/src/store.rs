@@ -286,6 +286,18 @@ impl Store {
         }
     }
 
+    /// A new file `name` in `dir` (an error if one is there).
+    pub fn create(&self, dir: u64, name: &str) -> Result<u64, Status> {
+        let n = Self::name(name)?;
+        Ok(self.call(fs::CREATE, &[dir, 0, n])?[1])
+    }
+
+    /// A new folder `name` in `dir` (an error if one is there).
+    pub fn mkdir(&self, dir: u64, name: &str) -> Result<u64, Status> {
+        let n = Self::name(name)?;
+        Ok(self.call(fs::CREATE, &[dir, 1, n])?[1])
+    }
+
     /// Size, version, whether it is a directory.
     pub fn stat(&self, f: u64) -> Result<(u64, u64, bool), Status> {
         let r = self.call(fs::STAT, &[f])?;

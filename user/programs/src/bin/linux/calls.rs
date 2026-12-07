@@ -27,6 +27,23 @@ pub enum Sys {
     Setrlimit,
     Prlimit,
     Umask,
+    Mkdir,
+    Mkdirat,
+    Unlink,
+    Rmdir,
+    Unlinkat,
+    Rename,
+    Renameat,
+    Ftruncate,
+    Truncate,
+    Fsync,
+    Pwrite,
+    /// Mode, owner and time changes: accepted, nothing kept.
+    Chmod,
+    Fchmod,
+    Fchmodat,
+    Utimensat,
+    Link,
     Access,
     Faccessat,
     Pipe,
@@ -103,6 +120,22 @@ pub fn sys_of(nr: u64) -> Sys {
         160 => Sys::Setrlimit,
         302 => Sys::Prlimit,
         95 => Sys::Umask,
+        83 => Sys::Mkdir,
+        258 => Sys::Mkdirat,
+        87 => Sys::Unlink,
+        84 => Sys::Rmdir,
+        263 => Sys::Unlinkat,
+        82 => Sys::Rename,
+        264 | 316 => Sys::Renameat,
+        77 => Sys::Ftruncate,
+        76 => Sys::Truncate,
+        74 | 75 => Sys::Fsync,
+        18 => Sys::Pwrite,
+        90 | 92 => Sys::Chmod,
+        91 | 93 => Sys::Fchmod,
+        268 | 260 => Sys::Fchmodat,
+        280 => Sys::Utimensat,
+        86 | 88 | 265 | 266 => Sys::Link,
         7 => Sys::Poll,
         8 => Sys::Lseek,
         9 => Sys::Mmap,
@@ -200,6 +233,17 @@ pub fn sys_of(nr: u64) -> Sys {
         164 => Sys::Setrlimit,
         261 => Sys::Prlimit,
         166 => Sys::Umask,
+        34 => Sys::Mkdirat,
+        35 => Sys::Unlinkat,
+        38 | 276 => Sys::Renameat,
+        46 => Sys::Ftruncate,
+        45 => Sys::Truncate,
+        82 | 83 => Sys::Fsync,
+        68 => Sys::Pwrite,
+        52 | 55 => Sys::Fchmod,
+        53 | 54 => Sys::Fchmodat,
+        88 => Sys::Utimensat,
+        36 | 37 => Sys::Link,
         93 => Sys::Exit,
         94 => Sys::ExitGroup,
         96 => Sys::SetTidAddress,
@@ -284,6 +328,11 @@ pub mod reg {
 pub const STAT: (usize, usize, usize, usize) = (144, 24, 48, 56);
 #[cfg(target_arch = "aarch64")]
 pub const STAT: (usize, usize, usize, usize) = (128, 16, 48, 56);
+/// Where `st_uid` goes (`st_gid` follows).
+#[cfg(target_arch = "x86_64")]
+pub const STAT_UID: usize = 28;
+#[cfg(target_arch = "aarch64")]
+pub const STAT_UID: usize = 24;
 /// Where `st_nlink` goes, and whether it is 8 bytes (PC) or 4 (ARM).
 #[cfg(target_arch = "x86_64")]
 pub const STAT_NLINK: (usize, bool) = (16, true);
