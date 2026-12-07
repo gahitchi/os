@@ -21,13 +21,13 @@ fn log_tail(t: &Files, out: &mut [u8; 2048]) -> usize {
     t.read_at(f, from, out).unwrap_or(0)
 }
 
-fn log_ends(t: &Files, with: &str) -> bool {
+pub(crate) fn log_ends(t: &Files, with: &str) -> bool {
     let mut b = [0u8; 2048];
     let n = log_tail(t, &mut b);
     b[..n].ends_with(with.as_bytes())
 }
 
-fn log_has(t: &Files, what: &str) -> bool {
+pub(crate) fn log_has(t: &Files, what: &str) -> bool {
     let mut b = [0u8; 2048];
     let n = log_tail(t, &mut b);
     b[..n].windows(what.len()).any(|w| w == what.as_bytes())

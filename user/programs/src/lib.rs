@@ -1485,6 +1485,9 @@ pub mod desktop {
     pub const APP_G_DESKTOP: u64 = 0;
     pub const APP_G_NTFN: u64 = 1;
     pub const APP_G_STORE: u64 = 2;
+    /// The terminal only: its way into the Linux world (milestone 8b,
+    /// step 3b), badge [`super::linux::TERMINAL_BADGE`].
+    pub const APP_G_LINUX: u64 = 3;
     pub const ARG_ROLE: usize = 0;
     pub const ARG_CHANNEL: usize = 1;
     /// An installed app's version, from its bundle, and what it may
@@ -1626,8 +1629,62 @@ pub mod linux {
     /// Drives a terminal pair: typing, line editing, Ctrl+C, raw mode
     /// (milestone 8b, step 3a).
     pub const PTY: u64 = 8;
+    /// Asks the person's name in a terminal, says its window size, then
+    /// waits for Ctrl+C or a second line (milestone 8b, step 3b; run from
+    /// the terminal, not by [`RUN`]).
+    pub const ASK: u64 = 9;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];
     pub const ENV: [&str; 3] = ["LANG=C.UTF-8", "HOME=/home", "PATH=/bin"];
+
+    /// Alaya's terminal app runs Linux programs in terminal pairs
+    /// (milestone 8b, step 3b). Its handle to the world carries this
+    /// badge. A Linux program it starts holds the program end of a new
+    /// terminal pair; the world holds the window end for the app, which
+    /// types into it and reads what to show.
+    pub const TERMINAL_BADGE: u64 = 0x7e00;
+    /// Add up to 40 bytes to the command line being put together: word 0
+    /// = how many, the bytes from word 1 on.
+    pub const T_ADD: u64 = 16;
+    /// Start the command line put together so far (a program in `/bin`
+    /// and its arguments, split at spaces) in a new terminal pair of
+    /// word 0 columns and word 1 rows. Answer [`T_OK`] with the session
+    /// in word 0, or [`T_NOT_FOUND`], [`BUSY`] or [`BAD`].
+    pub const T_START: u64 = 17;
+    /// Type into session word 0: word 1 = how many bytes (up to 32), the
+    /// bytes from word 2 on. Answer [`T_OK`], word 0 = bytes taken.
+    pub const T_TYPE: u64 = 18;
+    /// What session word 0 has to show: answer [`T_OK`], word 0 = how
+    /// many bytes (up to 40, from word 1 on) | 1 << 16 once the program
+    /// and everything it started ended and all was shown, with its exit
+    /// code (128 + signal) from bit 24. The session is gone after that.
+    pub const T_READ: u64 = 19;
+    /// Session word 0's window is now word 1 columns, word 2 rows.
+    pub const T_SIZE: u64 = 20;
+    /// The window of session word 0 closed: its programs end.
+    pub const T_CLOSE: u64 = 21;
+    /// The terminal started (again): every session it had ends.
+    pub const T_RESET: u64 = 22;
+    pub const T_OK: u64 = 0;
+    pub const T_NOT_FOUND: u64 = 5;
+    /// Bytes in a [`T_READ`] answer and a [`T_TYPE`] or [`T_ADD`] request.
+    pub const T_READ_MAX: usize = 40;
+    pub const T_TYPE_MAX: usize = 32;
+    pub const T_ADD_MAX: usize = 40;
+    /// The bytes words `w` hold, 8 a word, low byte first, into `out`
+    /// (as many as fit).
+    pub fn unpack(w: &[u64], out: &mut [u8]) {
+        for (k, b) in out.iter_mut().enumerate().take(8 * w.len()) {
+            *b = (w[k / 8] >> (8 * (k % 8))) as u8;
+        }
+    }
+    /// `b` (at most 8 * N bytes) as N words.
+    pub fn pack<const N: usize>(b: &[u8]) -> [u64; N] {
+        let mut w = [0u64; N];
+        for (k, &x) in b.iter().take(8 * N).enumerate() {
+            w[k / 8] |= u64::from(x) << (8 * (k % 8));
+        }
+        w
+    }
 }

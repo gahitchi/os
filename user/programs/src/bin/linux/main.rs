@@ -34,6 +34,7 @@ mod files;
 mod requests;
 mod signals;
 mod tty;
+mod window;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -275,9 +276,10 @@ pub enum Ans {
 
 /// A run Alaya asked for: a Linux program and everything it starts.
 struct Job {
-    name: &'static str,
-    /// The reply object of whoever asked, answered when it ends.
-    asker: u64,
+    name: String,
+    /// The reply object of whoever asked, answered when it ends (none
+    /// for a terminal app's session, which reads how it ended).
+    asker: Option<u64>,
     root: u64,
     line: Vec<u8>,
     out_bytes: u64,
@@ -301,6 +303,8 @@ pub struct World {
     procs: [Option<Proc>; PROCS],
     jobs: Vec<Option<Job>>,
     files: files::Files,
+    /// The terminal app's sessions (milestone 8b, step 3b).
+    windows: window::Windows,
     /// Free reply objects.
     pool: Vec<u64>,
     /// Memory pieces of ended processes, empty and ready again.
@@ -331,7 +335,7 @@ pub fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
 fn exited(code: u64) -> u64 {
     (code & 0xff) << 8
 }
-fn killed(sig: u64) -> u64 {
+pub fn killed(sig: u64) -> u64 {
     sig & 0x7f
 }
 
@@ -803,11 +807,54 @@ impl World {
     }
 
     /// Start a job: the Linux test program `name`, with the arguments and
-    /// environment the two-world check also uses.
+    /// environment the two-world check also uses, writing to Alaya's
+    /// record.
     fn start_job(&mut self, name: &'static str, asker: u64) -> Result<usize, Error> {
-        let p = self.free_proc().ok_or(Error::NoMemory)?;
-        let t = self.free_task().ok_or(Error::NoMemory)?;
         let image = files::program(name).ok_or(Error::InvalidArgument)?;
+        let tty = self.files.open_node(Node::Tty, false);
+        self.files.share(tty, 2);
+        let fds = alloc::vec![Some(Fd::new(tty, false)); 3];
+        let mut argv = alloc::vec![String::from(name)];
+        argv.extend(lx::ARGS.iter().map(|s| String::from(*s)));
+        let env: Vec<String> = lx::ENV.iter().map(|s| String::from(*s)).collect();
+        let mut exe = String::from("/bin/");
+        exe.push_str(name);
+        self.start_program(
+            String::from(name),
+            &exe,
+            image,
+            &argv,
+            &env,
+            fds,
+            Some(asker),
+        )
+        .map(|(j, _)| j)
+    }
+
+    /// Start a job: program file `exe` (its contents `image`) with these
+    /// arguments, environment and descriptors (which it owns from now
+    /// on, even if it does not start). Returns the job and its first
+    /// process's slot.
+    #[allow(clippy::too_many_arguments)]
+    fn start_program(
+        &mut self,
+        name: String,
+        exe: &str,
+        image: &[u8],
+        argv: &[String],
+        env: &[String],
+        fds: Vec<Option<Fd>>,
+        asker: Option<u64>,
+    ) -> Result<(usize, usize), Error> {
+        let close = |w: &mut World, fds: &[Option<Fd>]| {
+            for f in fds.iter().flatten() {
+                w.files.close(f.ofd);
+            }
+        };
+        let (Some(p), Some(t)) = (self.free_proc(), self.free_task()) else {
+            close(self, &fds);
+            return Err(Error::NoMemory);
+        };
         let j = match self.jobs.iter().position(Option::is_none) {
             Some(j) => j,
             None => {
@@ -816,16 +863,9 @@ impl World {
             }
         };
         let pid = self.new_pid();
-        let mut exe = String::from("/bin/");
-        exe.push_str(name);
-        let mut pr = self.blank_proc(pid, 1, j, &exe);
-        let tty = self.files.open_node(Node::Tty, false);
-        pr.fds = alloc::vec![Some(Fd::new(tty, false)); 3];
-        self.files.share(tty, 2);
-        let mut argv = alloc::vec![String::from(name)];
-        argv.extend(lx::ARGS.iter().map(|s| String::from(*s)));
-        let env: Vec<String> = lx::ENV.iter().map(|s| String::from(*s)).collect();
-        pr.argv = argv.clone();
+        let mut pr = self.blank_proc(pid, 1, j, exe);
+        pr.fds = fds;
+        pr.argv = argv.to_vec();
         self.procs[p] = Some(pr);
         self.jobs[j] = Some(Job {
             name,
@@ -845,7 +885,7 @@ impl World {
             let pr = self.proc_mut(p);
             pr.ut = ut;
             pr.space = space;
-            let (entry, sp) = self.load(p, image, &argv, &env)?;
+            let (entry, sp) = self.load(p, image, argv, env)?;
             let th = self.new_thread(p, t)?;
             self.tasks[t] = Some(Task {
                 tid: pid,
@@ -861,12 +901,17 @@ impl World {
             self.run_thread(t, th, entry, sp)
         })();
         if let Err(e) = started {
-            say!("{name} did not start: {e:?}");
+            say!("{exe} did not start: {e:?}");
             self.tasks[t] = None;
+            // Nobody is told: the caller hears the error instead.
+            if let Some(job) = self.jobs[j].as_mut() {
+                job.asker = None;
+            }
             self.end_proc(p, killed(9));
+            self.jobs[j] = None;
             return Err(e);
         }
-        Ok(j)
+        Ok((j, p))
     }
 
     // ---- Ending --------------------------------------------------------
@@ -996,8 +1041,12 @@ impl World {
             job.out_bytes,
             job.leftovers
         );
+        let Some(asker) = job.asker else {
+            self.session_ended(j, code);
+            return;
+        };
         let _ = alaya_sys::reply(
-            job.asker,
+            asker,
             &Msg::new(
                 lx::DONE,
                 &[
@@ -1010,7 +1059,7 @@ impl World {
                 ],
             ),
         );
-        self.pool.push(job.asker);
+        self.pool.push(asker);
     }
 
     /// What a process made its output from (decision 169).
@@ -1199,6 +1248,7 @@ fn main(info: &'static StartInfo) -> ! {
         procs: [const { None }; PROCS],
         jobs: Vec::new(),
         files: files::Files::default(),
+        windows: window::Windows::default(),
         pool: Vec::new(),
         pieces: Vec::new(),
         next_pid: FIRST_PID,
@@ -1242,6 +1292,12 @@ fn main(info: &'static StartInfo) -> ! {
                     let _ = alaya_sys::reply(rep, &Msg::new(lx::BAD, &[]));
                 }
             }
+            continue;
+        }
+        if m.badge == lx::TERMINAL_BADGE {
+            // Alaya's terminal app: answered at once.
+            w.window_request(rep, label, m.words);
+            w.settle();
             continue;
         }
         let t = (m.badge - 1) as usize;

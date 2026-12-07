@@ -287,9 +287,43 @@ for its own session, the window size, raw mode with `poll`, `select` and
 end. It prints what each end saw, control bytes spelled out, and the
 two-world check compares that byte for byte with real Linux (check 136).
 
+## The terminal app runs Linux programs (step 3b, decision 177)
+
+Alaya's Terminal starts a Linux program with `linux NAME ARGS`, or with
+just a name that is not one of its own tools (`ask` runs `/bin/ask`). It
+holds one handle to the Linux world, with its own badge, and asks
+through it:
+
+- `T_ADD` puts the command line together (40 bytes a message), and
+  `T_START` starts it in a new terminal pair of the window's size, as the
+  leader of its own session with the pair as its terminal
+  (`TERM=dumb`, plus the usual environment).
+- `T_TYPE` types into the window end: Enter is a carriage return, which
+  the line editor turns into a new line; Backspace is DEL; Ctrl with a
+  letter is its control byte; the arrows are the usual escape codes.
+- `T_READ` takes what the window has to show, 40 bytes at a time; once
+  the program and everything it started ended and all was shown, it says
+  how it ended (exit code, or 128 + the signal) and the session is gone.
+- `T_SIZE` gives a new window size (the program in front hears
+  SIGWINCH); `T_CLOSE` ends a session's programs when the window closes;
+  `T_RESET` ends every session of an earlier copy of the terminal.
+
+While a program runs, every key goes to it, and the terminal looks at it
+about thirty times a second. Its screen shows plain text, new lines,
+carriage returns, Backspace and tabs, and skips other control codes. The
+terminal's record (`terminal.log`) keeps the command, what was shown and
+how it ended; while the program waits for typing, the record already
+shows the screen so far.
+
+The test program `ask` (musl) says whether it is in a terminal and how
+big the window is, asks a name, greets it, then waits for one more line
+or Ctrl+C. Check 137 types into it through the real keyboard: a mistake
+taken back with Backspace, Ctrl+C that ends only the program, then a
+second run that ends by itself.
+
 ## Next
 
-The terminal app runs Linux programs in a terminal pair, then bash, git
+Bash, git
 and ripgrep fetched by GitHub's machines at fixed versions; files in
 Linux home (a folder in your documents, with history and undo), a simple
 network, and then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
