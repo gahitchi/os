@@ -370,9 +370,10 @@ impl<'a> Session<'a> {
                 .handle;
             let k = &mut self.s.k;
             let mut a = App {
-                // The Linux world holds whole Linux processes: 64 MiB.
+                // The Linux world holds whole Linux processes (bash, git,
+                // ripgrep and their children): 128 MiB.
                 ut: if r == role::LINUX {
-                    carve(k, big, 26, "64 MiB for the Linux world")
+                    carve(k, big, 27, "128 MiB for the Linux world")
                 } else {
                     carve(k, big, 24, "16 MiB for an app")
                 },
@@ -494,8 +495,8 @@ impl<'a> Session<'a> {
                 name,
                 image,
                 untyped: a.ut,
-                table_bits: if r == role::LINUX { 13 } else { 10 },
-                own_bits: if r == role::LINUX { 25 } else { 23 },
+                table_bits: if r == role::LINUX { 15 } else { 10 },
+                own_bits: if r == role::LINUX { 26 } else { 23 },
                 priority: APP_PRIORITY,
                 sc: app_sc,
                 clock_sc: clock,

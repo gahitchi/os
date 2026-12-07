@@ -78,6 +78,36 @@ impl World {
             }
             Sys::Mprotect => self.mprotect(p, a[0], a[1], a[2]),
             Sys::Madvise => 0,
+            // Milestone 8b, step 3c (what bash and git ask).
+            Sys::Stat | Sys::Lstat => self.stat_path(p, (-100i64) as u64, a[0], a[1], 0),
+            Sys::Getdents64 => self.getdents(p, a[0], a[1], a[2]),
+            Sys::Getresuid => {
+                let id = 1000u32.to_le_bytes();
+                if a.iter().take(3).all(|&at| self.put(p, at, &id)) {
+                    0
+                } else {
+                    -e::EFAULT
+                }
+            }
+            Sys::Getgroups => 0,
+            Sys::Getrlimit => self.rlimit(p, a[0], a[1]),
+            Sys::Prlimit => {
+                if a[0] != 0 && a[0] != self.proc(p).pid {
+                    -e::EPERM
+                } else if a[3] != 0 {
+                    self.rlimit(p, a[1], a[3])
+                } else {
+                    0
+                }
+            }
+            // Limits are Alaya's to keep: a program may lower them in its
+            // own eyes, nothing changes.
+            Sys::Setrlimit => 0,
+            Sys::Umask => {
+                let old = self.proc(p).umask;
+                self.proc_mut(p).umask = a[0] & 0o777;
+                old as i64
+            }
             Sys::Ioctl => self.ioctl(p, a[0], a[1], a[2]),
             Sys::Poll => return self.poll_ms(p, a[0], a[1], a[2] as i32 as i64),
             Sys::Ppoll => return self.ppoll(p, a[0], a[1], a[2]),
@@ -408,6 +438,7 @@ impl World {
             child.brk_start = pr.brk_start;
             child.brk = pr.brk;
             child.mmap_next = pr.mmap_next;
+            child.umask = pr.umask;
             child.sources = pr.sources.clone();
             child.pgid = pr.pgid;
             child.sid = pr.sid;
@@ -621,9 +652,9 @@ impl World {
             task.clear_tid = 0;
             self.run_thread(t, th, entry, sp)
         })();
-        if started.is_err() {
+        if let Err(e) = started {
             // Too late to say no: as on Linux, the process dies.
-            say_failed(&full);
+            say_failed(&full, e);
             self.end_proc(p, crate::killed(signals::SIGSEGV));
         }
         Ans::Gone
@@ -661,6 +692,25 @@ impl World {
     }
 }
 
-fn say_failed(path: &str) {
-    alaya_sys::say!("{path} could not start after execve");
+fn say_failed(path: &str, e: alaya_sys::Error) {
+    alaya_sys::say!("{path} could not start after execve: {e:?}");
+}
+
+impl World {
+    /// getrlimit: what process `p` may use of `resource`, into `at`
+    /// (current, then maximum). Open files: 1024; a stack: 8 MiB, as
+    /// Linux starts; anything else: no limit.
+    fn rlimit(&self, p: usize, resource: u64, at: u64) -> i64 {
+        const INFINITY: u64 = u64::MAX;
+        let (cur, max) = match resource {
+            3 => (8 << 20, INFINITY),
+            7 => (1024, 4096),
+            _ if resource < 16 => (INFINITY, INFINITY),
+            _ => return -e::EINVAL,
+        };
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&cur.to_le_bytes());
+        b[8..].copy_from_slice(&max.to_le_bytes());
+        if self.put(p, at, &b) { 0 } else { -e::EFAULT }
+    }
 }

@@ -821,7 +821,7 @@ impl World {
             return POLLNVAL;
         };
         match &f.node {
-            Node::Tty | Node::Null | Node::File { .. } => POLLIN | POLLOUT,
+            Node::Tty | Node::Null | Node::File { .. } | Node::Dir(_) => POLLIN | POLLOUT,
             Node::PipeRead(id) => {
                 let (held, writers, _) = self.files.pipe_state(*id);
                 (if held > 0 { POLLIN } else { 0 }) | if writers == 0 { POLLHUP } else { 0 }

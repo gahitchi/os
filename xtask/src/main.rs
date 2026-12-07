@@ -8,6 +8,7 @@
 
 mod bundles;
 mod musl;
+mod ports;
 
 use std::env;
 use std::fs;
@@ -387,11 +388,14 @@ fn build_init(arch: Arch, release: bool) -> Result<PathBuf, String> {
     // The C library the Linux test programs are built with (milestone
     // 8b, step 2b).
     let musl = musl::ensure(arch)?;
+    // Real Linux programs built on it (milestone 8b, step 3c).
+    let ports = ports::ensure(arch, &musl)?;
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(root())
         .env("RUSTFLAGS", USER_RUSTFLAGS)
         .env("ALAYA_MUSL", &musl)
+        .env("ALAYA_PORTS", &ports)
         .args([
             "build",
             "--package",

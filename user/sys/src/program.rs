@@ -156,7 +156,13 @@ pub fn start(parent: &mut Parent, spec: &Spec) -> Result<Program, Error> {
     crate::retype(ut, Kind::AddressSpace, 13, 1, s.at(space))?;
     // Page tables come from this pool. Programs with much memory map
     // much more (shared fonts, pictures), so they get a bigger one.
-    let pool_bits = if spec.own_bits >= 23 { 18 } else { 16 };
+    // The Linux world maps every page of its Linux programs a second
+    // time, for itself: more still.
+    let pool_bits = match spec.own_bits {
+        26.. => 20,
+        23.. => 18,
+        _ => 16,
+    };
     let pool = s.take()?;
     crate::retype(ut, Kind::Untyped, pool_bits, 1, s.at(pool))?;
     crate::space_assign(space, pool)?;

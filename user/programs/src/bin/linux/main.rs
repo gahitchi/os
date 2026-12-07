@@ -98,6 +98,8 @@ pub mod e {
     pub const ENODEV: i64 = 19;
     pub const EINVAL: i64 = 22;
     pub const EMFILE: i64 = 24;
+    pub const ENOTDIR: i64 = 20;
+    pub const EISDIR: i64 = 21;
     pub const ENOTTY: i64 = 25;
     pub const ENOSPC: i64 = 28;
     pub const ESPIPE: i64 = 29;
@@ -182,6 +184,8 @@ pub struct Proc {
     exe: String,
     argv: Vec<String>,
     ut: u64,
+    /// More pieces it grew into (big programs: bash, git).
+    more: Vec<u64>,
     space: u64,
     pages: BTreeMap<u64, Page>,
     brk_start: u64,
@@ -189,6 +193,8 @@ pub struct Proc {
     mmap_next: u64,
     fds: Vec<Option<Fd>>,
     cwd: String,
+    /// Its file mode mask (umask).
+    umask: u64,
     actions: [Action; 64],
     /// Signals sent to the whole process, not delivered yet.
     pending: u64,
@@ -405,9 +411,9 @@ impl World {
         if !(PAGE..LIMIT).contains(&addr) {
             return Err(Error::InvalidArgument);
         }
-        let (ut, space) = (pr.ut, pr.space);
+        let space = pr.space;
         let here = self.slot()?;
-        if let Err(e) = alaya_sys::retype(ut, Kind::Page, 12, 1, at(here)) {
+        if let Err(e) = self.proc_retype(p, Kind::Page, 12, here) {
             self.free.push(here);
             return Err(e);
         }
@@ -539,18 +545,7 @@ impl World {
     /// Fresh memory for process `p`: its own piece, an address space and
     /// page-table pool. Returns (piece, space).
     fn new_memory(&mut self) -> Result<(u64, u64), Error> {
-        // A piece an ended process gave back, else a new one.
-        let ut = match self.pieces.pop() {
-            Some(u) => u,
-            None => {
-                let u = self.slot()?;
-                if let Err(e) = alaya_sys::retype(self.mem.ut, Kind::Untyped, PROC_BITS, 1, at(u)) {
-                    self.free.push(u);
-                    return Err(e);
-                }
-                u
-            }
-        };
+        let ut = self.new_piece()?;
         let space = self.slot()?;
         alaya_sys::retype(ut, Kind::AddressSpace, 13, 1, at(space))?;
         let pool = self.slot()?;
@@ -560,6 +555,39 @@ impl World {
         Ok((ut, space))
     }
 
+    /// Make an object of `kind` from process `p`'s memory into slot
+    /// `dst`. A process that used up its pieces grows by one more (2 MiB
+    /// each), while the world has memory left.
+    pub fn proc_retype(&mut self, p: usize, kind: Kind, bits: u8, dst: u64) -> Result<(), Error> {
+        let pr = self.proc(p);
+        let mut have: Vec<u64> = Vec::with_capacity(1 + pr.more.len());
+        have.push(pr.ut);
+        have.extend(pr.more.iter().rev());
+        for ut in have {
+            match alaya_sys::retype(ut, kind, bits, 1, at(dst)) {
+                Err(Error::NoMemory) => continue,
+                r => return r,
+            }
+        }
+        let piece = self.new_piece()?;
+        self.proc_mut(p).more.push(piece);
+        alaya_sys::retype(piece, kind, bits, 1, at(dst))
+    }
+
+    /// A piece of memory for a process: one an ended process gave back,
+    /// else a new one.
+    fn new_piece(&mut self) -> Result<u64, Error> {
+        if let Some(u) = self.pieces.pop() {
+            return Ok(u);
+        }
+        let u = self.slot()?;
+        if let Err(e) = alaya_sys::retype(self.mem.ut, Kind::Untyped, PROC_BITS, 1, at(u)) {
+            self.free.push(u);
+            return Err(e);
+        }
+        Ok(u)
+    }
+
     /// A stopped thread made from process `p`'s memory, set up to run in
     /// its space as task `t`.
     fn new_thread(&mut self, p: usize, t: usize) -> Result<u64, Error> {
@@ -567,7 +595,7 @@ impl World {
             Some(th) => th,
             None => {
                 let th = self.slot()?;
-                if let Err(e) = alaya_sys::retype(self.proc(p).ut, Kind::Thread, 12, 1, at(th)) {
+                if let Err(e) = self.proc_retype(p, Kind::Thread, 12, th) {
                     self.free.push(th);
                     return Err(e);
                 }
@@ -592,8 +620,11 @@ impl World {
         // The piece itself stays, empty again, for the next process: only
         // a revoke of a piece resets it, and memory once carved from the
         // world's own would never come back.
-        let _ = alaya_sys::revoke(at(ut));
-        self.pieces.push(ut);
+        let more = core::mem::take(&mut pr.more);
+        for u in core::iter::once(ut).chain(more) {
+            let _ = alaya_sys::revoke(at(u));
+            self.pieces.push(u);
+        }
         self.free.push(space);
         for pg in pages.values() {
             self.free.push(pg.here);
@@ -788,6 +819,7 @@ impl World {
             exe: String::from(exe),
             argv: Vec::new(),
             ut: 0,
+            more: Vec::new(),
             space: 0,
             pages: BTreeMap::new(),
             brk_start: 0,
@@ -795,6 +827,7 @@ impl World {
             mmap_next: MMAP_BASE,
             fds: Vec::new(),
             cwd: String::from("/bin"),
+            umask: 0o022,
             actions: [Action::default(); 64],
             pending: 0,
             spare: Vec::new(),
