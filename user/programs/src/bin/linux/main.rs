@@ -254,7 +254,15 @@ impl Proc {
     fn note(&mut self, s: Seen) {
         self.record[(self.requests as usize) % RECORD] = Some(s);
         self.requests += 1;
-        if matches!(s.sys, Sys::Unknown(_)) {
+        if let Sys::Unknown(n) = s.sys {
+            // Each request it is the first to make that the world does
+            // not know, by number, for whoever makes it work next.
+            if self.unknown < 16 {
+                say!(
+                    "{} made request {n}, which the world does not know (ENOSYS)",
+                    self.name
+                );
+            }
             self.unknown += 1;
         }
     }
@@ -1466,6 +1474,34 @@ impl World {
         say!("flight record: {s}");
     }
 
+    /// After a crash: where it was (and where that is in its file, for a
+    /// program from Linux home) and its registers, for whoever makes it
+    /// work next.
+    fn crash_details(&mut self, t: usize, p: usize, w: [u64; 6]) {
+        let pc = w[3];
+        let pr = self.proc(p);
+        let mut s = String::new();
+        let _ = write!(s, "{} at pc {pc:#x}, stack {:#x}", pr.name, w[4]);
+        if let Some((&start, &(end, _, off))) = pr.backed.range(..=pc).next_back()
+            && pc < end
+        {
+            let _ = write!(s, " (file offset {:#x})", off + (pc - start));
+        }
+        say!("crash: {s}");
+        let th = self.task(t).thread;
+        let mut regs = String::new();
+        for i in (0..calls::reg::PC + 1).step_by(4) {
+            if let Ok(v) = alaya_sys::thread_linux_regs(th, i) {
+                for (k, r) in v.iter().enumerate() {
+                    if i + (k as u64) <= calls::reg::PC {
+                        let _ = write!(regs, " r{}={r:#x}", i + k as u64);
+                    }
+                }
+            }
+        }
+        say!("crash: registers{regs}");
+    }
+
     // ---- Answers -------------------------------------------------------
 
     /// Answer task `t`'s request with `r` through `rep`, delivering a
@@ -1698,6 +1734,7 @@ fn main(info: &'static StartInfo) -> ! {
                 continue;
             }
             w.crashed(p, m.words);
+            w.crash_details(t, p, m.words);
             w.end_proc(p, killed(signals::SIGSEGV));
         } else if (LINUX_LABEL..LINUX_LABEL + linux::CALLS).contains(&label) {
             let nr = label - LINUX_LABEL;
