@@ -222,7 +222,12 @@ pub fn send(
         if e.queue.head == 0 {
             e.state = epstate::IDLE;
         }
-        tcb(me).regs.set_status(0);
+        // A thread sending a fault message made no system call: its
+        // registers stay as they were, so it can go on once the fault is
+        // handled (a Linux program's memory given on first touch).
+        if tcb(me).flags & tflag::FAULTING == 0 {
+            tcb(me).regs.set_status(0);
+        }
         deliver(m, me, r, badge, grant, call);
         return Ok(());
     }

@@ -31,7 +31,7 @@ is not on Linux.
 
 ## What it answers today
 
-- **Memory**: `brk`, `mmap` (anonymous), `munmap`, `mprotect` (a page can be made writable or read-only again; "no access" stays read-only for now, so a thread stack's guard page only refuses writes), `madvise`.
+- **Memory**: `brk`, `mmap` (anonymous), `munmap`, `mprotect`, `madvise` (see "Memory on first touch" below).
 - **Processes** (step 2): `fork`, `vfork` and `clone` make a copy of the
   process with its memory copied (never shared, also for `vfork` and
   `CLONE_VM`; decision 167); `execve` runs another program in the same
@@ -382,7 +382,27 @@ Linux programs reach the internet through Alaya's network program: IPv4
 sockets, names through `/etc/resolv.conf` (127.0.0.53, passed on by
 Alaya) and the time of day. See [network.md](network.md).
 
+Every connection a Linux program makes is written in the person's
+history (decision 183), and a program can be tried on a fake internet
+to see what it sends (decision 184).
+
+## Memory on first touch (step 5a, decision 185)
+
+Fresh memory from `mmap` gets its pages only when the program first
+touches it: the process's lazy ranges (`Proc::lazy`) say what it asked
+for, a fault there gives the page and the thread goes on. The world also
+gives the pages a request's pointers lead to before it reads or writes
+them for the program (`touch_args`: every pointer argument, and the
+buffers of `read`, `write`, `readv`, `getrandom` and the like), and the
+stack a signal frame goes on. `PROT_NONE` pages really are untouchable
+(they stay in the world's window, not in the process's space);
+`madvise(MADV_DONTNEED)` zeroes; `munmap` drops pages and ranges. Each
+process has 64 page tables (a 256 KiB pool). The test program `mem`
+(check 144, two-world) reserves 8 GiB, opens parts, reads into untouched
+memory and checks that untouchable and unmapped memory fault.
+
 ## Next
 
-Every connection in the person's history and "what this app sends"
-(decision 173), then Claude Code (`/mnt/project-files/os-design/milestone-8b-plan.md`).
+Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`): the
+event tools a JavaScript engine needs, very big files in Linux home,
+Alaya's own secure downloader, then Claude Code itself.
