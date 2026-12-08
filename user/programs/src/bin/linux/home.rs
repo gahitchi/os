@@ -5,8 +5,11 @@
 //! it has history, shows in "What happened?" as made by the Linux world,
 //! and undo takes it back.
 //!
-//! A file is read whole when it is opened and written back whole when
-//! its last descriptor closes (or on fsync). What was written is saved
+//! An open file is read and written a piece (4 KiB) at a time: the world
+//! holds at most a few MiB of pieces of all files together and gives
+//! written pieces to the store when many wait, when the file's last
+//! descriptor closes, or on fsync, so a file may be far bigger than the
+//! world's memory (milestone 8b, step 5c). What was written is saved
 //! (made safe, one moment in history) once a second at most, so a `git
 //! commit` that writes forty files is one moment, not forty.
 //!
@@ -16,9 +19,11 @@
 //! and the folder's file `~long names` remembers the whole name, so the
 //! program sees exactly the name it gave.
 
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use alaya_programs::files::{self as fs, st};
 
@@ -34,14 +39,42 @@ const LONG_NAMES: &str = "~long names";
 const NAME_MAX: usize = 32;
 /// Save what was written at most this often (in clock ticks of 10 ms).
 const SAVE_EVERY_MS: u64 = 1000;
+/// The piece of a file the world reads and writes at once.
+const PIECE: u64 = 4096;
+/// Pieces held for all files together before the clean ones are let go
+/// (2 MiB).
+const KEEP: usize = 512;
+/// Written pieces of one file are given to the store once this many
+/// wait (1 MiB).
+const GIVE_AT: usize = 256;
+/// Pieces read from the store at once (one request's worth).
+const AHEAD: u64 = (fs::XFER_BYTES as u64) / PIECE;
+
+/// What the world holds of a Linux home file while it is open.
+#[derive(Default)]
+struct Held {
+    /// Its size as Linux programs see it.
+    size: u64,
+    /// The store's bytes are right up to here (a file cut shorter and
+    /// grown again reads zeros past the cut).
+    valid: u64,
+    /// Cut or grown without writing (ftruncate): the store is told.
+    resized: bool,
+    pieces: BTreeMap<u64, Box<[u8; PIECE as usize]>>,
+    dirty: BTreeSet<u64>,
+    /// Open file descriptions that lead to it.
+    opens: u32,
+}
 
 pub struct Home {
     store: Store,
     /// "Linux home" (0: not found or made yet).
     root: Cell<u64>,
     /// Written since the last save, and when that was.
-    pub unsaved: bool,
+    pub unsaved: Cell<bool>,
     pub last_save: u64,
+    /// Open files, by the store's number.
+    held: RefCell<BTreeMap<u64, Held>>,
 }
 
 /// A store answer as a Linux error.
@@ -73,8 +106,9 @@ impl Home {
         Home {
             store: Store::new(ep),
             root: Cell::new(0),
-            unsaved: false,
+            unsaved: Cell::new(false),
             last_save: 0,
+            held: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -209,27 +243,231 @@ impl Home {
     /// Size and whether it is a folder.
     pub fn stat(&self, path: &str) -> Result<(u64, bool), i64> {
         let (f, dir) = self.find(path)?;
-        let (size, _, _) = self.store.stat(f).map_err(errno)?;
-        Ok((if dir { 4096 } else { size }, dir))
+        Ok((if dir { 4096 } else { self.size_of(f)? }, dir))
     }
 
-    pub fn read(&self, f: u64) -> Result<Vec<u8>, i64> {
-        self.store.read_all(f).map_err(errno)
+    /// File `f` is opened once more.
+    pub fn opened(&self, f: u64) -> Result<(), i64> {
+        self.with(f, |_, h| {
+            h.opens += 1;
+            Ok(())
+        })
     }
 
-    /// Write file `f` back whole.
-    pub fn write(&mut self, f: u64, data: &[u8]) -> Result<(), i64> {
-        self.store.write_all(f, data).map_err(errno)?;
-        self.unsaved = true;
+    /// One open of file `f` closed: what was written goes to the store,
+    /// and after the last, the world lets go of the file.
+    pub fn closed(&self, f: u64) -> Result<(), i64> {
+        let r = self.give(f);
+        let mut held = self.held.borrow_mut();
+        if let Some(h) = held.get_mut(&f) {
+            h.opens = h.opens.saturating_sub(1);
+            if h.opens == 0 {
+                held.remove(&f);
+            }
+        }
+        r
+    }
+
+    /// The size of file `f` as Linux programs see it.
+    pub fn size_of(&self, f: u64) -> Result<u64, i64> {
+        if let Some(h) = self.held.borrow().get(&f) {
+            return Ok(h.size);
+        }
+        let (size, _, dir) = self.store.stat(f).map_err(errno)?;
+        Ok(if dir { 4096 } else { size })
+    }
+
+    /// Do `op` with what the world holds of file `f`.
+    fn with<R>(
+        &self,
+        f: u64,
+        op: impl FnOnce(&Store, &mut Held) -> Result<R, i64>,
+    ) -> Result<R, i64> {
+        let mut held = self.held.borrow_mut();
+        let h = match held.entry(f) {
+            alloc::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+            alloc::collections::btree_map::Entry::Vacant(v) => {
+                let (size, _, dir) = self.store.stat(f).map_err(errno)?;
+                if dir {
+                    return Err(-e::EISDIR);
+                }
+                v.insert(Held {
+                    size,
+                    valid: size,
+                    ..Held::default()
+                })
+            }
+        };
+        op(&self.store, h)
+    }
+
+    /// Piece `i` of a held file, read from the store if it is not held.
+    fn piece<'a>(
+        store: &Store,
+        f: u64,
+        h: &'a mut Held,
+        i: u64,
+        whole: bool,
+    ) -> Result<&'a mut [u8; PIECE as usize], i64> {
+        if !h.pieces.contains_key(&i) {
+            let at = i * PIECE;
+            if whole || at >= h.valid {
+                h.pieces.insert(i, Box::new([0u8; PIECE as usize]));
+            } else {
+                // The pieces after it are read with it, up to one
+                // request's worth: files are mostly read in order.
+                let mut last = i;
+                while last + 1 < i + AHEAD
+                    && (last + 1) * PIECE < h.valid
+                    && !h.pieces.contains_key(&(last + 1))
+                {
+                    last += 1;
+                }
+                let end = ((last + 1) * PIECE).min(h.valid);
+                let mut buf = alloc::vec![0u8; (end - at) as usize];
+                store.read_at(f, at, &mut buf).map_err(errno)?;
+                for (k, chunk) in buf.chunks(PIECE as usize).enumerate() {
+                    let mut b = Box::new([0u8; PIECE as usize]);
+                    b[..chunk.len()].copy_from_slice(chunk);
+                    h.pieces.insert(i + k as u64, b);
+                }
+            }
+        }
+        Ok(h.pieces.get_mut(&i).unwrap())
+    }
+
+    /// Bytes of file `f` from `off` into `dst`: how many.
+    pub fn read_at(&self, f: u64, off: u64, dst: &mut [u8]) -> Result<usize, i64> {
+        let n = self.with(f, |store, h| {
+            let end = h.size.min(off.saturating_add(dst.len() as u64));
+            let mut at = off;
+            while at < end {
+                let i = at / PIECE;
+                let from = (at % PIECE) as usize;
+                let n = ((end - at) as usize).min(PIECE as usize - from);
+                let p = Self::piece(store, f, h, i, false)?;
+                let d = (at - off) as usize;
+                dst[d..d + n].copy_from_slice(&p[from..from + n]);
+                at += n as u64;
+            }
+            Ok(end.saturating_sub(off) as usize)
+        })?;
+        self.let_go()?;
+        Ok(n)
+    }
+
+    /// Write `src` into file `f` at `off`.
+    pub fn write_at(&self, f: u64, off: u64, src: &[u8]) -> Result<(), i64> {
+        let end = off.checked_add(src.len() as u64).ok_or(-e::EFBIG)?;
+        let many = self.with(f, |store, h| {
+            let mut at = off;
+            while at < end {
+                let i = at / PIECE;
+                let from = (at % PIECE) as usize;
+                let n = ((end - at) as usize).min(PIECE as usize - from);
+                // A piece written whole, or wholly past the file's end,
+                // is not read first.
+                let whole = n == PIECE as usize || i * PIECE >= h.size;
+                let p = Self::piece(store, f, h, i, whole)?;
+                let s = (at - off) as usize;
+                p[from..from + n].copy_from_slice(&src[s..s + n]);
+                h.dirty.insert(i);
+                at += n as u64;
+            }
+            h.size = h.size.max(end);
+            Ok(h.dirty.len() >= GIVE_AT)
+        })?;
+        if many {
+            self.give(f)?;
+        }
+        self.let_go()
+    }
+
+    /// Make file `f` exactly `len` bytes long.
+    pub fn set_size(&self, f: u64, len: u64) -> Result<(), i64> {
+        self.with(f, |_, h| {
+            if len < h.size {
+                let keep = len.div_ceil(PIECE);
+                h.pieces.retain(|&i, _| i < keep);
+                h.dirty.retain(|&i| i < keep);
+                if !len.is_multiple_of(PIECE)
+                    && let Some(p) = h.pieces.get_mut(&(len / PIECE))
+                {
+                    p[(len % PIECE) as usize..].fill(0);
+                }
+                h.valid = h.valid.min(len);
+            }
+            h.size = len;
+            h.resized = true;
+            Ok(())
+        })
+    }
+
+    /// Give the written pieces of file `f` to the store.
+    pub fn give(&self, f: u64) -> Result<(), i64> {
+        let mut held = self.held.borrow_mut();
+        let Some(h) = held.get_mut(&f) else {
+            return Ok(());
+        };
+        if h.dirty.is_empty() && !h.resized {
+            return Ok(());
+        }
+        // Pieces in a row go together, as much as one request carries.
+        let dirty: Vec<u64> = core::mem::take(&mut h.dirty).into_iter().collect();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut start = 0;
+        let flush = |buf: &mut Vec<u8>, start: u64| -> Result<(), i64> {
+            if !buf.is_empty() {
+                self.store.write_at(f, start, buf).map_err(errno)?;
+                buf.clear();
+            }
+            Ok(())
+        };
+        for i in dirty {
+            let at = i * PIECE;
+            if at >= h.size {
+                continue;
+            }
+            if buf.is_empty() || start + buf.len() as u64 != at || buf.len() >= fs::XFER_BYTES {
+                flush(&mut buf, start)?;
+                start = at;
+            }
+            let n = (h.size - at).min(PIECE) as usize;
+            buf.extend_from_slice(&h.pieces[&i][..n]);
+        }
+        flush(&mut buf, start)?;
+        if h.resized {
+            self.store.truncate(f, h.size).map_err(errno)?;
+            h.resized = false;
+        }
+        h.valid = h.size;
+        self.unsaved.set(true);
+        Ok(())
+    }
+
+    /// Too many pieces held: written ones go to the store, and all are
+    /// let go (read again when wanted).
+    fn let_go(&self) -> Result<(), i64> {
+        let total: usize = self.held.borrow().values().map(|h| h.pieces.len()).sum();
+        if total <= KEEP {
+            return Ok(());
+        }
+        let files: Vec<u64> = self.held.borrow().keys().copied().collect();
+        for f in files {
+            self.give(f)?;
+        }
+        for h in self.held.borrow_mut().values_mut() {
+            h.pieces.clear();
+        }
         Ok(())
     }
 
     /// Save what was written, if a moment passed since the last save (or
     /// `now` says so).
     pub fn save_if_due(&mut self, clock: u64, ticks_per_ms: u64, force: bool) {
-        if self.unsaved && (force || clock >= self.last_save + SAVE_EVERY_MS * ticks_per_ms) {
+        if self.unsaved.get() && (force || clock >= self.last_save + SAVE_EVERY_MS * ticks_per_ms) {
             let _ = self.store.save();
-            self.unsaved = false;
+            self.unsaved.set(false);
             self.last_save = clock;
         }
     }
@@ -242,7 +480,9 @@ impl Home {
             }
             self.make(dir, name, true)
         })();
-        self.unsaved |= r.is_ok();
+        if r.is_ok() {
+            self.unsaved.set(true);
+        }
         r.map_or_else(|x| x, |_| 0)
     }
 
@@ -275,7 +515,9 @@ impl Home {
             }
             Ok(())
         })();
-        self.unsaved |= r.is_ok();
+        if r.is_ok() {
+            self.unsaved.set(true);
+        }
         r.map_or_else(|x| x, |_| 0)
     }
 
@@ -319,7 +561,9 @@ impl Home {
             }
             Ok(())
         })();
-        self.unsaved |= r.is_ok();
+        if r.is_ok() {
+            self.unsaved.set(true);
+        }
         r.map_or_else(|x| x, |_| 0)
     }
 }
@@ -345,7 +589,7 @@ impl World {
                     .and_then(|(dir, name)| home.make(dir, name, false));
                 match made {
                     Ok(f) => {
-                        home.unsaved = true;
+                        home.unsaved.set(true);
                         (f, false)
                     }
                     Err(x) => return x,
@@ -360,63 +604,59 @@ impl World {
             }
             Node::Dir(String::from(full))
         } else {
-            let data = if flags & O_TRUNC != 0 && writing {
-                Vec::new()
-            } else {
-                match home.read(id) {
-                    Ok(d) => d,
-                    Err(x) => return x,
-                }
-            };
+            if let Err(x) = home.opened(id) {
+                return x;
+            }
+            if flags & O_TRUNC != 0
+                && writing
+                && let Err(x) = home.set_size(id, 0)
+            {
+                let _ = home.closed(id);
+                return x;
+            }
             Node::Home {
                 path: String::from(full),
                 id,
-                data,
             }
         };
         let o = self.files.open_node(node, flags & O_NONBLOCK != 0);
         if let Some(f) = self.files.open.get_mut(&o) {
             f.writable = writing;
             f.append = flags & O_APPEND != 0;
-            // Made empty: written back even if nothing else is written.
-            f.dirty = writing && flags & O_TRUNC != 0;
         }
         let r = self.add_fd(p, 0, Fd::new(o, flags & O_CLOEXEC != 0));
         if r < 0 {
             self.files.close(o);
+            self.write_back();
         }
         r
     }
 
-    /// Files whose last descriptor closed: written back.
+    /// Files whose last descriptor closed: what was written goes to the
+    /// store.
     pub fn write_back(&mut self) {
         let done = core::mem::take(&mut self.files.written);
-        let Some(home) = self.home.as_mut() else {
+        let Some(home) = self.home.as_ref() else {
             return;
         };
-        for (id, data) in done {
-            let _ = home.write(id, &data);
+        for id in done {
+            let _ = home.closed(id);
         }
     }
 
-    /// fsync: written back now.
+    /// fsync: what was written goes to the store now.
     pub fn home_sync(&mut self, p: usize, fd: u64) -> i64 {
         let Some(o) = self.ofd(p, fd) else {
             return -e::EBADF;
         };
-        let Some(f) = self.files.open.get_mut(&o) else {
+        let Some(f) = self.files.open.get(&o) else {
             return -e::EBADF;
         };
-        let Node::Home { id, data, .. } = &f.node else {
+        let Node::Home { id, .. } = &f.node else {
             return 0;
         };
-        if !f.dirty {
-            return 0;
-        }
-        f.dirty = false;
-        let (id, data) = (*id, data.clone());
-        match self.home.as_mut() {
-            Some(h) => h.write(id, &data).map_or_else(|x| x, |_| 0),
+        match self.home.as_ref() {
+            Some(h) => h.give(*id).map_or_else(|x| x, |_| 0),
             None => -e::EIO,
         }
     }

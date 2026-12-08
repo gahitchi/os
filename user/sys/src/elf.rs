@@ -18,7 +18,10 @@ pub struct Segment {
 
 /// A checked 64-bit x86 executable.
 pub struct Elf<'a> {
+    /// The file, or its first part ([`Elf::parse_movable_head`]).
     pub bytes: &'a [u8],
+    /// The whole file's length.
+    pub len: usize,
     pub entry: u64,
     phoff: usize,
     phentsize: usize,
@@ -34,21 +37,29 @@ const USER_END: u64 = 0x0000_7fff_ffff_f000;
 impl<'a> Elf<'a> {
     /// A static program at fixed addresses.
     pub fn parse(bytes: &'a [u8]) -> Option<Elf<'a>> {
-        Self::parse_with(bytes, false)
+        Self::parse_with(bytes, false, bytes.len())
     }
 
     /// A program or shared library that may also be movable (for the
     /// Linux world, which places it).
     pub fn parse_movable(bytes: &'a [u8]) -> Option<Elf<'a>> {
-        Self::parse_with(bytes, true)
+        Self::parse_with(bytes, true, bytes.len())
     }
 
-    fn parse_with(bytes: &'a [u8], movable_ok: bool) -> Option<Elf<'a>> {
+    /// Like [`Elf::parse_movable`], from the first part of a file of
+    /// `len` bytes (a very big program is read a piece at a time): the
+    /// headers must be in that part.
+    pub fn parse_movable_head(head: &'a [u8], len: usize) -> Option<Elf<'a>> {
+        Self::parse_with(head, true, len.max(head.len()))
+    }
+
+    fn parse_with(bytes: &'a [u8], movable_ok: bool, len: usize) -> Option<Elf<'a>> {
         if bytes.len() < 64 || bytes[..4] != *b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
             return None;
         }
         let e = Elf {
             bytes,
+            len,
             entry: u64_at(bytes, 24)?,
             phoff: u64_at(bytes, 32)? as usize,
             phentsize: u16_at(bytes, 54)? as usize,
@@ -85,7 +96,7 @@ impl<'a> Elf<'a> {
         if (s.vaddr < 4096 && !self.movable)
             || end > USER_END
             || s.file_size as u64 > s.mem_size
-            || s.offset.checked_add(s.file_size)? > b.len()
+            || s.offset.checked_add(s.file_size)? > self.len
         {
             return None;
         }

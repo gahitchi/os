@@ -397,6 +397,35 @@ impl World {
             self.set_lazy(p, base, base + len, |_| None, Some(f));
             return base as i64;
         }
+        let (source, path) = file.unwrap();
+        if crate::files::is_data(&path) {
+            self.proc_mut(p).sources.insert(path);
+        }
+        if let crate::files::Source::Home(id) = source {
+            // A Linux home file: each page read from it when first
+            // touched (step 5c). Pages already there are made fresh.
+            let size = match self.home.as_ref().map(|h| h.size_of(id)) {
+                Some(Ok(s)) => s,
+                Some(Err(x)) => return x,
+                None => return -e::EIO,
+            };
+            self.set_lazy(p, base, base + len, |_| None, Some(f));
+            let have = size.saturating_sub(off).min(len);
+            self.set_backed(p, base, base + have, Some((id, off)));
+            let there: Vec<u64> = self
+                .proc(p)
+                .pages
+                .range(base..base + len)
+                .map(|(&k, _)| k)
+                .collect();
+            for page in there {
+                if self.fresh_page(p, page, f).is_err() {
+                    return -e::ENOMEM;
+                }
+                self.fill_backed(p, page);
+            }
+            return base as i64;
+        }
         self.set_lazy(p, base, base + len, |_| None, None);
         let mut page = base;
         while page < base + len {
@@ -405,14 +434,11 @@ impl World {
             }
             page += PAGE;
         }
-        if let Some((bytes, path)) = file {
+        if let crate::files::Source::Bytes(bytes) = source {
             let b = bytes.get();
             let from = (off as usize).min(b.len());
             let n = (b.len() - from).min(len as usize);
             self.put(p, base, &b[from..from + n]);
-            if n > 0 && crate::files::is_data(&path) {
-                self.proc_mut(p).sources.insert(path);
-            }
         }
         base as i64
     }
@@ -606,6 +632,7 @@ impl World {
             child.brk = pr.brk;
             child.mmap_next = pr.mmap_next;
             child.lazy = pr.lazy.clone();
+            child.backed = pr.backed.clone();
             child.umask = pr.umask;
             child.sources = pr.sources.clone();
             child.pgid = pr.pgid;
@@ -759,19 +786,50 @@ impl World {
             return Ans::Now(-e::EFAULT);
         };
         let full = self.full_path(p, &path);
+        // A program in Linux home is read a piece at a time: its first
+        // part holds its headers (step 5c).
+        let head: Vec<u8>;
         let image = match full.strip_prefix("/bin/").and_then(crate::files::program) {
-            Some(i) => i,
-            None => {
-                return Ans::Now(match self.lookup(p, &full) {
-                    Ok(_) | Err(-13) => -e::EACCES,
-                    Err(x) => x,
-                });
-            }
+            Some(i) => crate::Image {
+                bytes: i,
+                home: None,
+                len: i.len(),
+            },
+            None => match self.lookup(p, &full) {
+                Ok(crate::files::Node::Home { id, .. }) => {
+                    let Some(h) = self.home.as_ref() else {
+                        return Ans::Now(-e::EIO);
+                    };
+                    let len = match h.size_of(id) {
+                        Ok(n) => n,
+                        Err(x) => return Ans::Now(x),
+                    };
+                    let mut b = alloc::vec![0u8; len.min(64 << 10) as usize];
+                    if let Err(x) = h.read_at(id, 0, &mut b) {
+                        return Ans::Now(x);
+                    }
+                    head = b;
+                    crate::Image {
+                        bytes: &head,
+                        home: Some(id),
+                        len: len as usize,
+                    }
+                }
+                Ok(crate::files::Node::Dir(_)) => return Ans::Now(-e::EACCES),
+                Ok(_) | Err(-13) => return Ans::Now(-e::EACCES),
+                Err(x) => return Ans::Now(x),
+            },
         };
         // Checked before the old program is let go: a broken file, or one
         // whose loader of shared libraries is missing, is refused here.
-        match alaya_sys::elf::Elf::parse_movable(image) {
-            None => return Ans::Now(-e::EACCES),
+        match image.elf() {
+            None => {
+                return Ans::Now(if image.home.is_some() {
+                    -e::ENOEXEC
+                } else {
+                    -e::EACCES
+                });
+            }
             Some(elf) => {
                 if let Some(ld) = elf.interpreter()
                     && crate::files::library(ld).is_none()
@@ -946,16 +1004,12 @@ impl World {
         let Some(o) = self.ofd(p, fd) else {
             return -e::EBADF;
         };
-        let f = self.files.open.get_mut(&o).unwrap();
-        match &mut f.node {
-            crate::files::Node::Home { data, .. } if f.writable => {
-                if len > 64 << 20 {
-                    return -e::EFBIG;
-                }
-                data.resize(len as usize, 0);
-                f.dirty = true;
-                0
-            }
+        let f = &self.files.open[&o];
+        match &f.node {
+            crate::files::Node::Home { id, .. } if f.writable => match self.home.as_ref() {
+                Some(h) => h.set_size(*id, len).map_or_else(|x| x, |_| 0),
+                None => -e::EIO,
+            },
             _ => -e::EINVAL,
         }
     }
@@ -969,20 +1023,12 @@ impl World {
         let Some(src) = self.bytes(p, buf, len) else {
             return -e::EFAULT;
         };
-        let f = self.files.open.get_mut(&o).unwrap();
-        match &mut f.node {
-            crate::files::Node::Home { data, .. } if f.writable => {
-                let at = at as usize;
-                if at + src.len() > 64 << 20 {
-                    return -e::EFBIG;
-                }
-                if data.len() < at + src.len() {
-                    data.resize(at + src.len(), 0);
-                }
-                data[at..at + src.len()].copy_from_slice(src);
-                f.dirty = true;
-                len as i64
-            }
+        let f = &self.files.open[&o];
+        match &f.node {
+            crate::files::Node::Home { id, .. } if f.writable => match self.home.as_ref() {
+                Some(h) => h.write_at(*id, at, src).map_or_else(|x| x, |_| len as i64),
+                None => -e::EIO,
+            },
             crate::files::Node::Home { .. } => -e::EBADF,
             _ => -e::ESPIPE,
         }

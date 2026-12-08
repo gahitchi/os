@@ -2132,6 +2132,12 @@ impl<D: Disk> Store<D> {
         self.branches.values().any(|b| b.touched)
     }
 
+    /// Blocks of file data written since the last commit, held in memory
+    /// until it (all people and side branches together).
+    pub fn unsaved_blocks(&self) -> usize {
+        self.branches.values().map(|b| b.dirty.len()).sum()
+    }
+
     // ---- Commit ----
 
     /// Write everything gathered since the last commit, at once and

@@ -310,10 +310,31 @@ struct Rec {
     data: Vec<u8>,
 }
 
+/// While a very big document is made again, saved once this many blocks
+/// of it wait in memory.
+const SAVE_AT: usize = 1024;
+
 /// Write a record at `at`; the next free place.
 fn put_record<S: Disk>(stick: &mut S, k: &Keys, at: u64, r: &Rec) -> Result<u64, Error> {
+    put_record_with(stick, k, at, r, r.data.len(), |off, out| {
+        out.copy_from_slice(&r.data[off..off + out.len()]);
+        Ok(())
+    })
+}
+
+/// Write a record at `at` whose `len` bytes of data `fill(offset, out)`
+/// gives a piece at a time (`r.data` is not used): a very big document
+/// is never held whole (milestone 8b, step 5c). The next free place.
+fn put_record_with<S: Disk>(
+    stick: &mut S,
+    k: &Keys,
+    at: u64,
+    r: &Rec,
+    len: usize,
+    mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), Error>,
+) -> Result<u64, Error> {
     let first = PAYLOAD - META;
-    let rest = r.data.len().saturating_sub(first);
+    let rest = len.saturating_sub(first);
     let blocks = 1 + rest.div_ceil(PAYLOAD) as u64;
     if at + blocks > stick.blocks() {
         return Err(Error::Full);
@@ -322,34 +343,39 @@ fn put_record<S: Disk>(stick: &mut S, k: &Keys, at: u64, r: &Rec) -> Result<u64,
     for (i, w) in [r.kind, r.obj, blocks].iter().enumerate() {
         b[8 * i..8 * i + 8].copy_from_slice(&w.to_le_bytes());
     }
-    for (i, w) in [r.parent, r.data.len() as u64, r.name.len() as u64]
+    for (i, w) in [r.parent, len as u64, r.name.len() as u64]
         .iter()
         .enumerate()
     {
         b[PLAIN + 8 * i..PLAIN + 8 * i + 8].copy_from_slice(&w.to_le_bytes());
     }
     b[PLAIN + 24..PLAIN + 24 + r.name.len()].copy_from_slice(&r.name);
-    let n = r.data.len().min(first);
-    b[META..META + n].copy_from_slice(&r.data[..n]);
+    let n = len.min(first);
+    fill(0, &mut b[META..META + n])?;
     seal(k, at, RECORD_RUN, &mut b, PLAIN);
     stick.write(at, &b).map_err(io)?;
-    for (i, chunk) in r.data[n..].chunks(PAYLOAD).enumerate() {
+    let mut off = n;
+    let mut place = at + 1;
+    while off < len {
+        let take = (len - off).min(PAYLOAD);
         let mut b = [0u8; BLOCK];
-        b[..chunk.len()].copy_from_slice(chunk);
-        let place = at + 1 + i as u64;
+        fill(off, &mut b[..take])?;
         seal(k, place, RECORD_RUN, &mut b, 0);
         stick.write(place, &b).map_err(io)?;
+        off += take;
+        place += 1;
     }
     Ok(at + blocks)
 }
 
-/// The record at `at`, if its key is known and it opens; and where the
-/// next one starts.
+/// The record at `at` without its data, if its key is known and it
+/// opens; where the next one starts, and its data's length (read with
+/// [`record_data`]).
 fn get_record<S: Disk>(
     stick: &mut S,
     at: u64,
     key_of: impl Fn(u64, u64) -> Option<Keys>,
-) -> Result<(Option<Rec>, u64), Error> {
+) -> Result<(Option<Rec>, u64, usize), Error> {
     let mut b = [0u8; BLOCK];
     stick.read(at, &mut b).map_err(io)?;
     let (kind, obj, blocks) = (word(&b, 0), word(&b, 1), word(&b, 2));
@@ -359,7 +385,7 @@ fn get_record<S: Disk>(
     let next = at + blocks;
     let Some(k) = key_of(kind, obj) else {
         // Forgotten: its key is gone, so it is skipped unread.
-        return Ok((None, next));
+        return Ok((None, next, 0));
     };
     if !open(&k, at, RECORD_RUN, &mut b, PLAIN) {
         return Err(Error::Damaged(at));
@@ -368,29 +394,45 @@ fn get_record<S: Disk>(
     let len = word(&b[PLAIN..], 1) as usize;
     let nlen = (word(&b[PLAIN..], 2) as usize).min(NAME_MAX);
     let name = b[PLAIN + 24..PLAIN + 24 + nlen].to_vec();
-    let mut data = Vec::with_capacity(len);
+    let r = Rec {
+        kind,
+        obj,
+        parent,
+        name,
+        data: Vec::new(),
+    };
+    Ok((Some(r), next, len))
+}
+
+/// The `len` bytes of data of the record at `at`, opened with `k`, given
+/// to `take(offset, piece)` a block at a time.
+fn record_data<S: Disk>(
+    stick: &mut S,
+    k: &Keys,
+    at: u64,
+    len: usize,
+    mut take: impl FnMut(usize, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut b = [0u8; BLOCK];
+    stick.read(at, &mut b).map_err(io)?;
+    if !open(k, at, RECORD_RUN, &mut b, PLAIN) {
+        return Err(Error::Damaged(at));
+    }
     let first = (PAYLOAD - META).min(len);
-    data.extend_from_slice(&b[META..META + first]);
+    take(0, &b[META..META + first])?;
+    let mut off = first;
     let mut place = at + 1;
-    while data.len() < len {
+    while off < len {
         stick.read(place, &mut b).map_err(io)?;
-        if !open(&k, place, RECORD_RUN, &mut b, 0) {
+        if !open(k, place, RECORD_RUN, &mut b, 0) {
             return Err(Error::Damaged(place));
         }
-        let take = (len - data.len()).min(PAYLOAD);
-        data.extend_from_slice(&b[..take]);
+        let n = (len - off).min(PAYLOAD);
+        take(off, &b[..n])?;
+        off += n;
         place += 1;
     }
-    Ok((
-        Some(Rec {
-            kind,
-            obj,
-            parent,
-            name,
-            data,
-        }),
-        next,
-    ))
+    Ok(())
 }
 
 /// What the machine remembers of one document or folder on the stick:
@@ -568,31 +610,36 @@ impl<D: Disk> Store<D> {
             if had.get(&f.obj()) == Some(&note) {
                 continue;
             }
-            let data = match fk {
-                None => Vec::new(),
-                Some(_) => {
-                    let mut buf = alloc::vec![0u8; st.size as usize];
-                    let mut blk = [0u8; BLOCK];
-                    let mut off = 0;
-                    while off < buf.len() {
-                        let take = (buf.len() - off).min(BLOCK);
-                        self.read_block_of(p, f, (off / BLOCK) as u64, &mut blk)?;
-                        buf[off..off + take].copy_from_slice(&blk[..take]);
-                        off += take;
-                    }
-                    buf
-                }
-            };
-            ran.bytes += data.len() as u64;
+            // A document's bytes are read a block at a time as they are
+            // written to the stick, never held whole.
+            let len = if fk.is_some() { st.size as usize } else { 0 };
+            ran.bytes += len as u64;
             let rec = Rec {
                 kind: if st.is_dir { kind::FOLDER } else { kind::DOC },
                 obj: f.obj(),
                 parent: d.obj(),
                 name,
-                data,
+                data: Vec::new(),
             };
             let k = fk.map_or_else(|| bk.clone(), |k| Keys::new(&k));
-            end = put_record(stick, &k, end, &rec)?;
+            let mut blk = [0u8; BLOCK];
+            let mut have = u64::MAX;
+            end = put_record_with(stick, &k, end, &rec, len, |mut off, out| {
+                let mut done = 0;
+                while done < out.len() {
+                    let i = (off / BLOCK) as u64;
+                    if have != i {
+                        self.read_block_of(p, f, i, &mut blk)?;
+                        have = i;
+                    }
+                    let from = off % BLOCK;
+                    let take = (out.len() - done).min(BLOCK - from);
+                    out[done..done + take].copy_from_slice(&blk[from..from + take]);
+                    done += take;
+                    off += take;
+                }
+                Ok(())
+            })?;
             ran.written += 1;
             notes.push((f.obj(), Some(note)));
         }
@@ -677,13 +724,17 @@ impl<D: Disk> Store<D> {
         let bk = backup_keys(r, &h.salt);
         let table = read_table(stick, &bk, &h)?;
         // Every record in order: the newest of each wins; "gone" removes.
-        let mut last: BTreeMap<u64, Rec> = BTreeMap::new();
+        // Each with where it is and its length: a document's bytes are
+        // read from the stick only when it is made again, a piece at a
+        // time (milestone 8b, step 5c).
+        let mut last: BTreeMap<u64, (Rec, u64, usize)> = BTreeMap::new();
         let mut at = RECORDS_AT;
         while at < h.end {
-            let (rec, next) = get_record(stick, at, |kind, obj| match kind {
+            let (rec, next, len) = get_record(stick, at, |kind, obj| match kind {
                 kind::DOC => table.get(&obj).map(Keys::new),
                 _ => Some(bk.clone()),
             })?;
+            let here = at;
             at = next;
             let Some(rec) = rec else { continue };
             match rec.kind {
@@ -692,12 +743,12 @@ impl<D: Disk> Store<D> {
                 }
                 kind::AFRESH => last.clear(),
                 _ => {
-                    last.insert(rec.obj, rec);
+                    last.insert(rec.obj, (rec, here, len));
                 }
             }
         }
         // Documents whose key is not in the table were forgotten.
-        last.retain(|obj, r| r.kind != kind::DOC || table.contains_key(obj));
+        last.retain(|obj, (r, _, _)| r.kind != kind::DOC || table.contains_key(obj));
         let docs = self.root(Class::Documents);
         let base = if self.list(p, docs)?.is_empty() {
             docs
@@ -713,13 +764,14 @@ impl<D: Disk> Store<D> {
         // The stick's folders become new ones here: parents first.
         let mut made: BTreeMap<u64, FileId> = BTreeMap::new();
         made.insert(ROOT_OBJ, base);
-        let mut left: Vec<&Rec> = last.values().collect();
+        let mut left: Vec<&(Rec, u64, usize)> = last.values().collect();
         while !left.is_empty() {
             let before = left.len();
             let mut later = Vec::new();
-            for rec in left {
+            for entry in left {
+                let (rec, here, len) = entry;
                 let Some(&parent) = made.get(&rec.parent) else {
-                    later.push(rec);
+                    later.push(entry);
                     continue;
                 };
                 let f = self.create(p, app, parent, &rec.name, rec.kind == kind::FOLDER)?;
@@ -727,8 +779,19 @@ impl<D: Disk> Store<D> {
                     made.insert(rec.obj, f);
                     done.folders += 1;
                 } else {
-                    if !rec.data.is_empty() {
-                        self.write(p, app, f, 0, &rec.data)?;
+                    if *len > 0 {
+                        let k = table
+                            .get(&rec.obj)
+                            .map(Keys::new)
+                            .ok_or(Error::Damaged(*here))?;
+                        record_data(stick, &k, *here, *len, |off, piece| {
+                            self.write(p, app, f, off as u64, piece)?;
+                            // Held in memory until saved: saved as it goes.
+                            if self.unsaved_blocks() >= SAVE_AT {
+                                self.commit(self.now)?;
+                            }
+                            Ok(())
+                        })?;
                     }
                     done.documents += 1;
                 }

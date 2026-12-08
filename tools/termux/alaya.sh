@@ -131,10 +131,11 @@ arm_firmware() {
 
 disk_image() {
     local disk="$DIR/disk.img"
-    # 64 MiB: the first MiB for the disk tests, the rest for the store.
-    if [ ! -f "$disk" ] || [ "$(wc -c <"$disk")" -lt 67108864 ]; then
+    # 512 MiB (sparse: only what is written takes room): the first MiB
+    # for the disk tests, the rest for the store.
+    if [ ! -f "$disk" ] || [ "$(wc -c <"$disk")" -lt 536870912 ]; then
         mkdir -p "$DIR"
-        truncate -s 64M "$disk"
+        truncate -s 512M "$disk"
     fi
     echo "$disk"
 }

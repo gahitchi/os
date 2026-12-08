@@ -196,7 +196,7 @@ impl Env<'_> {
                 image: module(self.info, "store"),
                 untyped: self.ut,
                 table_bits: 10,
-                own_bits: 23,
+                own_bits: 24,
                 priority: STORE_PRIORITY,
                 sc: self.sc,
                 clock_sc: self.clock_sc,
@@ -221,7 +221,7 @@ pub fn run(info: &BootInfo, big: u64, first_free: u64, pass: &mut dyn FnMut(&str
         next: first_free,
         stacks: 128,
     };
-    // 16 MiB for the store server and 8 MiB for the checks, each from a
+    // 32 MiB for the store server and 8 MiB for the checks, each from a
     // block the earlier checks left alone if there is one (UEFI firmware
     // leaves less memory in one piece than a PC BIOS does).
     let carve = |k: &mut Kit, bits: u8, what: &str| {
@@ -236,7 +236,7 @@ pub fn run(info: &BootInfo, big: u64, first_free: u64, pass: &mut dyn FnMut(&str
         }
         h
     };
-    let store_ut = carve(&mut k, 24, "16 MiB for the store");
+    let store_ut = carve(&mut k, 25, "32 MiB for the store");
     k.ut = carve(&mut k, 23, "8 MiB for the store checks");
     STORE_UT.store(store_ut, SeqCst);
     let ep = k.make(Kind::Endpoint, 0);

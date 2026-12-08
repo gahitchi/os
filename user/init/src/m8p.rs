@@ -34,6 +34,16 @@ one shot again: 0 ready\n\
 removing twice: refused\n\
 thread name: event-loop\n";
 
+/// What the Linux test program `bigfile` prints (`user/linux/tests/bigfile.c`).
+const BIGFILE_SAYS: &str = "wrote 12 MiB, its size: 12 MiB\n\
+read back: same, 12 MiB\n\
+read at five places: same\n\
+mapped: same\n\
+cut and grown: kept, then zeros: yes, size 11534339\n\
+a program started from a copy in the folder: yes\n\
+it ended with 0\n\
+removed: yes\n";
+
 fn fnv(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &x| {
         (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3)
@@ -63,5 +73,17 @@ pub(crate) fn run(pass: &mut dyn FnMut(&str)) {
     );
     pass(
         "a Linux program's event loop: eventfd, timerfd and epoll wait together, another thread wakes it, a one-shot watch reports once, a thread has a name",
+    );
+
+    // ---- 146. Very big files in Linux home (step 5c).
+    let w = crate::m8f::run_linux_words(lx::BIGFILE);
+    assert!(
+        w[0] == 0 && w[1] == BIGFILE_SAYS.len() as u64 && w[2] == fnv(BIGFILE_SAYS.as_bytes()),
+        "the Linux program bigfile ended with {} after printing {} bytes (see its lines above)",
+        w[0],
+        w[1]
+    );
+    pass(
+        "a Linux program writes a 12 MiB file in Linux home and reads it back whole, at places and through a mapping, cuts and grows it, and starts a program from a copy there: the world holds only small pieces at once",
     );
 }
