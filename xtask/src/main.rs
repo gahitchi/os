@@ -162,7 +162,7 @@ options:
                     (with image: build the pull-the-plug image instead)
   --claude-code     test only (GitHub's test machine): after the checks,
                     Alaya downloads Claude Code from Anthropic over the
-                    real internet and starts it; 4 GiB of memory, bigger
+                    real internet and starts it; 8 GiB of memory, bigger
                     disks, an hour (never publish this disk image)
   --timeout <secs>  give up after this long (test only, default 300, or
                     the fuzz time plus 180, or 15 minutes with --long)
@@ -303,7 +303,7 @@ fn main() -> ExitCode {
     if opts.claude_code {
         BIG_DISKS.store(true, std::sync::atomic::Ordering::Relaxed);
         if !memory_set {
-            opts.memory = "4G".into();
+            opts.memory = "8G".into();
         }
         if !timeout_set {
             opts.timeout = 60 * 60;

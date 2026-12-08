@@ -557,6 +557,11 @@ impl World {
         alaya_sys::page_map(page, space, addr, flags)
     }
 
+    /// Free memory the world has left for its programs, in KiB.
+    pub fn free_kib(&self) -> u64 {
+        alaya_sys::inspect(at(self.mem.ut)).map_or(0, |i| i.badge_or_free >> 10)
+    }
+
     /// The flags of the lazy memory of process `p` at `addr`, if any.
     pub fn lazy_flags(&self, p: usize, addr: u64) -> Option<u64> {
         let (_, &(end, f)) = self.proc(p).lazy.range(..=addr).next_back()?;
@@ -572,7 +577,12 @@ impl World {
         }
         match self.lazy_flags(p, page) {
             Some(f) if f != NO_ACCESS => {
-                if self.map_page(p, page, f).is_err() {
+                if let Err(e) = self.map_page(p, page, f) {
+                    say!(
+                        "{}: no page at {page:#x} on first touch: {e:?} (the world has {} KiB free)",
+                        self.proc(p).name,
+                        self.free_kib()
+                    );
                     return false;
                 }
                 self.fill_backed(p, page);

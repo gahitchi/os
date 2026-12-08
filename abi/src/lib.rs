@@ -464,7 +464,9 @@ impl Kind {
 pub const SLOT_BITS: u8 = 6;
 pub const SLOT_BYTES: u64 = 1 << SLOT_BITS;
 pub const TABLE_MIN_BITS: u8 = 2;
-pub const TABLE_MAX_BITS: u8 = 16;
+/// Up to a million slots: the Linux world holds two handles for every page
+/// of its programs (milestone 8b, step 5e).
+pub const TABLE_MAX_BITS: u8 = 20;
 /// Endpoints, notifications and replies take 64 bytes each.
 pub const SMALL_OBJECT_BITS: u8 = 6;
 /// A thread takes 4 KiB: registers, links and the saved FPU/vector state.
