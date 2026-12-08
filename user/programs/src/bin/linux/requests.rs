@@ -44,6 +44,37 @@ impl World {
             Sys::Pipe => self.pipe(p, a[0], 0),
             Sys::Pipe2 => self.pipe(p, a[0], a[1]),
             Sys::Socket => self.socket(p, a[0], a[1], a[2]),
+            // Event tools (milestone 8b, step 5b).
+            Sys::Eventfd => self.eventfd(p, a[0], 0),
+            Sys::Eventfd2 => self.eventfd(p, a[0], a[1]),
+            Sys::EpollCreate if (a[0] as i32) <= 0 => -e::EINVAL,
+            Sys::EpollCreate => self.epoll_create(p, 0),
+            Sys::EpollCreate1 => self.epoll_create(p, a[0]),
+            Sys::EpollCtl => self.epoll_ctl(p, a[0], a[1], a[2], a[3]),
+            Sys::EpollWait | Sys::EpollPwait => {
+                let ms = a[3] as i32;
+                let limit = (ms >= 0).then(|| ms as u64 * 1_000_000);
+                return self.epoll_wait(p, a[0], a[1], a[2], limit);
+            }
+            Sys::EpollPwait2 => match self.timespec(p, a[3]) {
+                Ok(limit) => return self.epoll_wait(p, a[0], a[1], a[2], limit),
+                Err(x) => x,
+            },
+            Sys::TimerfdCreate => self.timerfd_create(p, a[0], a[1]),
+            Sys::TimerfdSettime => self.timerfd_settime(p, a),
+            Sys::TimerfdGettime => self.timerfd_gettime(p, a[0], a[1]),
+            Sys::SchedGetaffinity => {
+                // One processor for each Linux program, for now: what it
+                // may count on (Alaya places threads by itself).
+                if a[1] < 8 {
+                    -e::EINVAL
+                } else if self.put(p, a[2], &1u64.to_le_bytes()) {
+                    8
+                } else {
+                    -e::EFAULT
+                }
+            }
+            Sys::Prctl => self.prctl(p, a),
             Sys::Connect => return self.connect(p, a[0], a[1], a[2]),
             Sys::Sendto => return self.sendto(p, a),
             Sys::Recvfrom => return self.recvfrom(p, a),
@@ -974,4 +1005,37 @@ fn page_flags(prot: u64) -> u64 {
         f |= map::EXECUTE;
     }
     f
+}
+
+impl World {
+    /// prctl: a thread's name, and the settings programs set and forget.
+    fn prctl(&mut self, p: usize, a: [u64; 6]) -> i64 {
+        const SET_PDEATHSIG: u64 = 1;
+        const SET_DUMPABLE: u64 = 4;
+        const SET_NAME: u64 = 15;
+        const GET_NAME: u64 = 16;
+        const SET_NO_NEW_PRIVS: u64 = 38;
+        match a[0] {
+            SET_NAME => match self.cstr(p, a[1]) {
+                Some(mut name) => {
+                    name.truncate(15);
+                    while !name.is_char_boundary(name.len()) {
+                        name.pop();
+                    }
+                    self.proc_mut(p).name = name;
+                    0
+                }
+                None => -e::EFAULT,
+            },
+            GET_NAME => {
+                let mut b = [0u8; 16];
+                let name = self.proc(p).name.as_bytes();
+                let k = name.len().min(15);
+                b[..k].copy_from_slice(&name[..k]);
+                if self.put(p, a[1], &b) { 0 } else { -e::EFAULT }
+            }
+            SET_PDEATHSIG | SET_DUMPABLE | SET_NO_NEW_PRIVS => 0,
+            _ => -e::EINVAL,
+        }
+    }
 }

@@ -839,6 +839,7 @@ impl World {
                 }
             }
             Node::Socket(id) => self.sock_ready(*id),
+            n @ (Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_)) => self.event_ready(n),
             Node::PtyMaster(id) => {
                 let pty = &self.files.ptys[id];
                 let mut r = POLLOUT;
@@ -876,7 +877,7 @@ impl World {
 
     /// A time limit for a wait: `None` waits for ever, `Some(0)` does not
     /// wait, else the clock reading it ends at.
-    fn limit(&self, ns: Option<u64>) -> Option<u64> {
+    pub fn limit(&self, ns: Option<u64>) -> Option<u64> {
         ns.map(|ns| {
             if ns == 0 {
                 0
@@ -887,7 +888,7 @@ impl World {
     }
 
     /// A time limit from a `struct timespec` (0: none given).
-    fn timespec(&self, p: usize, at: u64) -> Result<Option<u64>, i64> {
+    pub fn timespec(&self, p: usize, at: u64) -> Result<Option<u64>, i64> {
         if at == 0 {
             return Ok(None);
         }

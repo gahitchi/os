@@ -401,6 +401,18 @@ process has 64 page tables (a 256 KiB pool). The test program `mem`
 (check 144, two-world) reserves 8 GiB, opens parts, reads into untouched
 memory and checks that untouchable and unmapped memory fault.
 
+## Event tools (step 5b, decision 186)
+
+`events.rs`: eventfd (`EFD_SEMAPHORE`, `EFD_NONBLOCK`), timerfd
+(`timerfd_create`, `timerfd_settime` with `TFD_TIMER_ABSTIME`,
+`timerfd_gettime`; expirations counted from the world's clock) and epoll
+(`epoll_create`/`epoll_create1`, `epoll_ctl`, `epoll_wait`,
+`epoll_pwait`, `epoll_pwait2`; level-triggered, `EPOLLONESHOT`; the
+PC's packed 12-byte `epoll_event`, ARM's 16-byte one). They work with
+poll and select too. Also `prctl` (`PR_SET_NAME`, `PR_GET_NAME`) and
+`sched_getaffinity`. The test program `events` (check 145, two-world)
+wakes an epoll wait from a second thread.
+
 ## Next
 
 Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`): the

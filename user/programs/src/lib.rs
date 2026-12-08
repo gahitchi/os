@@ -1667,6 +1667,9 @@ pub mod linux {
     /// Memory as big programs use it: gigabytes reserved, parts opened,
     /// pages given on first touch (milestone 8b, step 5a).
     pub const MEM: u64 = 12;
+    /// Linux's event tools: eventfd, timerfd, epoll (milestone 8b, step
+    /// 5b).
+    pub const EVENTS: u64 = 13;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];
