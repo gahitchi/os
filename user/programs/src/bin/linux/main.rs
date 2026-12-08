@@ -86,6 +86,8 @@ const RECORD: usize = 64;
 const FIRST_PID: u64 = 100;
 
 const PAGE: u64 = 4096;
+/// Page flags of memory a program may not touch at all (PROT_NONE).
+pub const NO_ACCESS: u64 = u64::MAX;
 
 /// Linux error numbers.
 #[allow(dead_code)]
@@ -198,6 +200,9 @@ pub struct Proc {
     more: Vec<u64>,
     space: u64,
     pages: BTreeMap<u64, Page>,
+    /// Memory it asked for that gets its pages when first touched
+    /// (milestone 8b, step 5a): start → (end, flags, or [`NO_ACCESS`]).
+    lazy: BTreeMap<u64, (u64, u64)>,
     brk_start: u64,
     brk: u64,
     mmap_next: u64,
@@ -441,7 +446,9 @@ impl World {
         alaya_sys::page_map(here, start::SPACE, Self::window(p) + addr, map::WRITE)?;
         let there = self.slot()?;
         alaya_sys::copy(at(there), at(here), rights::ALL)?;
-        alaya_sys::page_map(there, space, addr, flags)?;
+        if flags != NO_ACCESS {
+            alaya_sys::page_map(there, space, addr, flags)?;
+        }
         self.proc_mut(p)
             .pages
             .insert(addr, Page { here, there, flags });
@@ -472,10 +479,93 @@ impl World {
         if pg.flags == flags {
             return Ok(());
         }
-        pg.flags = flags;
+        let was = core::mem::replace(&mut pg.flags, flags);
         let there = pg.there;
-        alaya_sys::page_unmap(there)?;
+        if was != NO_ACCESS {
+            alaya_sys::page_unmap(there)?;
+        }
+        if flags == NO_ACCESS {
+            return Ok(());
+        }
         alaya_sys::page_map(there, space, addr, flags)
+    }
+
+    /// The flags of the lazy memory of process `p` at `addr`, if any.
+    pub fn lazy_flags(&self, p: usize, addr: u64) -> Option<u64> {
+        let (_, &(end, f)) = self.proc(p).lazy.range(..=addr).next_back()?;
+        (addr < end).then_some(f)
+    }
+
+    /// Give the page at `addr` of process `p` now, if it is lazy memory
+    /// the process may touch and has no page yet. False if not possible.
+    pub fn touch(&mut self, p: usize, addr: u64) -> bool {
+        let page = addr & !(PAGE - 1);
+        if self.proc(p).pages.contains_key(&page) {
+            return true;
+        }
+        match self.lazy_flags(p, page) {
+            Some(f) if f != NO_ACCESS => self.map_page(p, page, f).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// Give every page of `addr..addr + len` of process `p` that is lazy
+    /// memory (at most 64 MiB at once), so the world can read or write it
+    /// for the process.
+    pub fn touch_range(&mut self, p: usize, addr: u64, len: u64) {
+        let end = addr.saturating_add(len.min(64 << 20)).min(LIMIT);
+        let mut page = addr & !(PAGE - 1);
+        while page < end {
+            self.touch(p, page);
+            page += PAGE;
+        }
+    }
+
+    /// Change the lazy memory of process `p` in `start..end`: each part
+    /// already there gets `f(its flags)` (None: no longer lazy), and with
+    /// `fill`, the whole range becomes lazy memory with those flags.
+    pub fn set_lazy(
+        &mut self,
+        p: usize,
+        start: u64,
+        end: u64,
+        change: impl Fn(u64) -> Option<u64>,
+        fill: Option<u64>,
+    ) {
+        let lazy = &mut self.proc_mut(p).lazy;
+        let mut parts: Vec<(u64, u64, u64)> = Vec::new();
+        let first = lazy
+            .range(..start)
+            .next_back()
+            .map(|(&s, _)| s)
+            .unwrap_or(start);
+        let keys: Vec<u64> = lazy.range(first..end).map(|(&s, _)| s).collect();
+        for k in keys {
+            let (e, f) = lazy[&k];
+            if e <= start {
+                continue;
+            }
+            lazy.remove(&k);
+            if k < start {
+                parts.push((k, start, f));
+            }
+            if e > end {
+                parts.push((end, e, f));
+            }
+            if fill.is_none()
+                && let Some(g) = change(f)
+            {
+                parts.push((k.max(start), e.min(end), g));
+            }
+        }
+        if let Some(g) = fill {
+            parts.push((start, end, g));
+        }
+        for (a, b, f) in parts {
+            if a < b {
+                lazy.insert(a, (b, f));
+            }
+        }
     }
 
     fn unmap_page(&mut self, p: usize, addr: u64) {
@@ -569,8 +659,11 @@ impl World {
         let ut = self.new_piece()?;
         let space = self.slot()?;
         alaya_sys::retype(ut, Kind::AddressSpace, 13, 1, at(space))?;
+        // Page tables: 64 of them (256 KiB), for programs that spread
+        // their memory over gigabytes (milestone 8b, step 5a). A pool
+        // that grows comes with the biggest programs.
         let pool = self.slot()?;
-        alaya_sys::retype(ut, Kind::Untyped, 16, 1, at(pool))?;
+        alaya_sys::retype(ut, Kind::Untyped, 18, 1, at(pool))?;
         alaya_sys::space_assign(space, pool)?;
         self.free.push(pool);
         Ok((ut, space))
@@ -636,6 +729,7 @@ impl World {
             return;
         }
         let pages = core::mem::take(&mut pr.pages);
+        pr.lazy.clear();
         let spare = core::mem::take(&mut pr.spare);
         let space = pr.space;
         // The piece itself stays, empty again, for the next process: only
@@ -843,6 +937,7 @@ impl World {
             more: Vec::new(),
             space: 0,
             pages: BTreeMap::new(),
+            lazy: BTreeMap::new(),
             brk_start: 0,
             brk: 0,
             mmap_next: MMAP_BASE,
@@ -1193,7 +1288,7 @@ impl World {
             s.push_str("had not asked for anything yet");
         }
         let page = addr & !(PAGE - 1);
-        if pr.pages.contains_key(&page) {
+        if pr.pages.contains_key(&page) || self.lazy_flags(p, page).is_some() {
             let _ = write!(
                 s,
                 "; then it used its memory at {addr:#x} in a way it may not"
@@ -1409,6 +1504,13 @@ fn main(info: &'static StartInfo) -> ! {
         }
         if label == FAULT_LABEL {
             let p = w.task(t).proc;
+            // Lazy memory gets its page on first touch, and the program
+            // goes on (milestone 8b, step 5a).
+            let page = m.words[2] & !(PAGE - 1);
+            if !w.proc(p).pages.contains_key(&page) && w.touch(p, page) {
+                let _ = alaya_sys::reply(rep, &Msg::new(0, &[]));
+                continue;
+            }
             w.crashed(p, m.words);
             w.end_proc(p, killed(signals::SIGSEGV));
         } else if (LINUX_LABEL..LINUX_LABEL + linux::CALLS).contains(&label) {

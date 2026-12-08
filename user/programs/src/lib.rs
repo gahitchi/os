@@ -1664,6 +1664,9 @@ pub mod linux {
     /// for the trial with a fake internet (milestone 8b, step 4e; run by
     /// [`TRIAL`] only).
     pub const SENDS: u64 = 11;
+    /// Memory as big programs use it: gigabytes reserved, parts opened,
+    /// pages given on first touch (milestone 8b, step 5a).
+    pub const MEM: u64 = 12;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

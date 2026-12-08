@@ -1140,6 +1140,7 @@ pub(crate) fn run<'a>(
     crate::m8f::run(&mut x, pass);
     crate::m8n::run(&mut x, pass);
     crate::m8n::what_it_sends(pass);
+    crate::m8p::run(pass);
     x
 }
 

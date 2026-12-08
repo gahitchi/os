@@ -215,6 +215,8 @@ impl World {
         let info = (sp.wrapping_sub(128 + 128)) & !15;
         let uc = (info - 1024) & !15;
         let mut top = uc;
+        // A thread's stack may be lazy memory not touched yet.
+        self.touch_range(p, uc - 64, sp - (uc - 64));
         let mut si = [0u8; 128];
         si[..4].copy_from_slice(&(sig as u32).to_le_bytes());
         let pid = self.proc(p).pid as u32;

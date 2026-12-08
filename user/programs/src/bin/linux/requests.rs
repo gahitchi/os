@@ -26,6 +26,7 @@ impl World {
     pub fn request(&mut self, t: usize, nr: u64, a: [u64; 6]) -> Ans {
         let p = self.task(t).proc;
         let sys = sys_of(nr);
+        self.touch_args(p, sys, a);
         let r: i64 = match sys {
             Sys::Read => return self.read(p, a[0], a[1], a[2]),
             Sys::Pread => self.pread(p, a[0], a[1], a[2], a[3]),
@@ -83,16 +84,22 @@ impl World {
                 if !a[0].is_multiple_of(PAGE) {
                     -e::EINVAL
                 } else {
-                    let mut page = a[0];
-                    while page < a[0].saturating_add(a[1]).min(LIMIT) {
+                    let end = a[0].saturating_add(a[1]).min(LIMIT);
+                    let gone: Vec<u64> = self
+                        .proc(p)
+                        .pages
+                        .range(a[0]..end)
+                        .map(|(&k, _)| k)
+                        .collect();
+                    for page in gone {
                         self.unmap_page(p, page);
-                        page += PAGE;
                     }
+                    self.set_lazy(p, a[0], end, |_| None, None);
                     0
                 }
             }
             Sys::Mprotect => self.mprotect(p, a[0], a[1], a[2]),
-            Sys::Madvise => 0,
+            Sys::Madvise => self.madvise(p, a[0], a[1], a[2]),
             // Milestone 8b, step 3c (what bash and git ask).
             Sys::Stat | Sys::Lstat => self.stat_path(p, (-100i64) as u64, a[0], a[1], 0),
             Sys::Getdents64 => self.getdents(p, a[0], a[1], a[2]),
@@ -311,8 +318,6 @@ impl World {
     /// own copy: a write to it never reaches the file, as with Linux's
     /// MAP_PRIVATE (the world's files are not written through memory).
     fn mmap(&mut self, p: usize, a: [u64; 6]) -> i64 {
-        const PROT_WRITE: u64 = 2;
-        const PROT_EXEC: u64 = 4;
         const MAP_FIXED: u64 = 0x10;
         const MAP_ANONYMOUS: u64 = 0x20;
         let (hint, len, prot, flags, fd, off) = (a[0], a[1], a[2], a[3], a[4], a[5]);
@@ -342,13 +347,26 @@ impl World {
         if base + len > STACK_TOP - STACK_PAGES * PAGE {
             return -e::ENOMEM;
         }
-        let mut f = 0;
-        if prot & PROT_WRITE != 0 {
-            f |= map::WRITE;
+        let f = page_flags(prot);
+        if file.is_none() {
+            // Fresh memory gets its pages when first touched (milestone
+            // 8b, step 5a): a program may reserve far more than it uses.
+            // Pages already there (MAP_FIXED) are cleared and reused.
+            let have: Vec<u64> = self
+                .proc(p)
+                .pages
+                .range(base..base + len)
+                .map(|(&k, _)| k)
+                .collect();
+            for page in have {
+                if self.fresh_page(p, page, f).is_err() {
+                    return -e::ENOMEM;
+                }
+            }
+            self.set_lazy(p, base, base + len, |_| None, Some(f));
+            return base as i64;
         }
-        if prot & PROT_EXEC != 0 {
-            f |= map::EXECUTE;
-        }
+        self.set_lazy(p, base, base + len, |_| None, None);
         let mut page = base;
         while page < base + len {
             if self.fresh_page(p, page, f).is_err() {
@@ -370,29 +388,89 @@ impl World {
 
     /// mprotect: what a program may do with its pages. A C library asks
     /// for a thread's stack as untouchable memory, then opens all of it
-    /// but the guard page at the bottom. Alaya has no untouchable pages
-    /// for a Linux program yet: those stay readable only.
+    /// but the guard page at the bottom; a JavaScript engine reserves
+    /// gigabytes untouchable and opens what it uses. Untouchable
+    /// (PROT_NONE) pages really are (milestone 8b, step 5a).
     fn mprotect(&mut self, p: usize, addr: u64, len: u64, prot: u64) -> i64 {
-        const PROT_WRITE: u64 = 2;
-        const PROT_EXEC: u64 = 4;
         if !addr.is_multiple_of(PAGE) || addr.saturating_add(len) > LIMIT {
             return -e::EINVAL;
         }
-        let mut f = 0;
-        if prot & PROT_WRITE != 0 {
-            f |= map::WRITE;
-        }
-        if prot & PROT_EXEC != 0 {
-            f |= map::EXECUTE;
-        }
-        let mut page = addr;
-        while page < addr + len {
+        let f = page_flags(prot);
+        let end = addr + len.next_multiple_of(PAGE);
+        let have: Vec<u64> = self
+            .proc(p)
+            .pages
+            .range(addr..end)
+            .map(|(&k, _)| k)
+            .collect();
+        for page in have {
             if self.protect_page(p, page, f).is_err() {
                 return -e::ENOMEM;
             }
-            page += PAGE;
+        }
+        self.set_lazy(p, addr, end, |_| Some(f), None);
+        0
+    }
+
+    /// madvise: MADV_DONTNEED (and MADV_FREE) give back what the pages
+    /// held: they read as zeros next time, as on Linux for private memory.
+    /// Other advice changes nothing.
+    fn madvise(&mut self, p: usize, addr: u64, len: u64, advice: u64) -> i64 {
+        const DONTNEED: u64 = 4;
+        const FREE: u64 = 8;
+        if !addr.is_multiple_of(PAGE) {
+            return -e::EINVAL;
+        }
+        if advice == DONTNEED || advice == FREE {
+            let end = addr.saturating_add(len).min(LIMIT);
+            let have: Vec<u64> = self
+                .proc(p)
+                .pages
+                .range(addr..end)
+                .map(|(&k, _)| k)
+                .collect();
+            for page in have {
+                if let Some(b) = self.bytes(p, page, PAGE) {
+                    b.fill(0);
+                }
+            }
         }
         0
+    }
+
+    /// Give the lazy pages the world is about to read or write for
+    /// process `p` in request `sys` (what its pointers point at).
+    fn touch_args(&mut self, p: usize, sys: Sys, a: [u64; 6]) {
+        if self.proc(p).lazy.is_empty() {
+            return;
+        }
+        for &x in &a {
+            if (PAGE..LIMIT).contains(&x) && self.lazy_flags(p, x).is_some() {
+                self.touch_range(p, x, 2 * PAGE - (x & (PAGE - 1)));
+            }
+        }
+        match sys {
+            Sys::Read
+            | Sys::Write
+            | Sys::Pread
+            | Sys::Pwrite
+            | Sys::Getdents64
+            | Sys::Sendto
+            | Sys::Recvfrom => self.touch_range(p, a[1], a[2]),
+            Sys::Getrandom => self.touch_range(p, a[0], a[1]),
+            Sys::Readv | Sys::Writev => {
+                for k in 0..a[2].min(64) {
+                    let (Some(base), Some(len)) = (
+                        self.get_u64(p, a[1] + 16 * k),
+                        self.get_u64(p, a[1] + 16 * k + 8),
+                    ) else {
+                        break;
+                    };
+                    self.touch_range(p, base, len);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// nanosleep and clock_nanosleep: wait for the clock.
@@ -496,6 +574,7 @@ impl World {
             child.brk_start = pr.brk_start;
             child.brk = pr.brk;
             child.mmap_next = pr.mmap_next;
+            child.lazy = pr.lazy.clone();
             child.umask = pr.umask;
             child.sources = pr.sources.clone();
             child.pgid = pr.pgid;
@@ -877,4 +956,22 @@ impl World {
             _ => -e::ESPIPE,
         }
     }
+}
+
+/// Page flags for Linux protection bits `prot`.
+fn page_flags(prot: u64) -> u64 {
+    const PROT_READ: u64 = 1;
+    const PROT_WRITE: u64 = 2;
+    const PROT_EXEC: u64 = 4;
+    if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
+        return crate::NO_ACCESS;
+    }
+    let mut f = 0;
+    if prot & PROT_WRITE != 0 {
+        f |= map::WRITE;
+    }
+    if prot & PROT_EXEC != 0 {
+        f |= map::EXECUTE;
+    }
+    f
 }
