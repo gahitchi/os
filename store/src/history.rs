@@ -1028,7 +1028,17 @@ impl<D: Disk> Store<D> {
             Some(cn) => View::At(self.moment_root(p, cn)?),
             None => View::Live,
         };
-        let st = self.state_in(p, view, f, &[])?;
+        let st = {
+            let Store { dev, branches, .. } = self;
+            let b = branches.get_mut(&p).ok_or(Error::Locked)?;
+            let keys = b.keys.clone();
+            match view {
+                View::Live => side::file_head(&b.trees[0], dev, &keys, f.obj(), &[])?,
+                View::At(root) => {
+                    side::file_head(&Tree::open(root, false), dev, &keys, f.obj(), &[])?
+                }
+            }
+        };
         match st.entry {
             Some((k, v)) => Ok(self
                 .entry_name(p, Class::Documents, k, &v)?

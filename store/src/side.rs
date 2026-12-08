@@ -141,7 +141,50 @@ pub(crate) fn file_state(
         .into_iter()
         .filter(|(k, _)| k.0 & 0xff != K_DIRENT)
         .collect();
-    let mut st = FileState { own, entry: None };
+    with_entry(
+        t,
+        io,
+        keys,
+        obj,
+        parent_hint,
+        FileState { own, entry: None },
+    )
+}
+
+/// Only the inode of file `obj` in `t` and its directory entry: enough
+/// for its name and folder, without a record per block (a 400 MB file has
+/// a hundred thousand).
+pub(crate) fn file_head(
+    t: &Tree,
+    io: &mut dyn crate::tree::Io,
+    keys: &Keys,
+    obj: u64,
+    parent_hint: &[u64],
+) -> Result<FileState, Error> {
+    let inode = Key(obj << 8 | K_INODE, 0);
+    let own: Vec<(Key, Val)> = t
+        .get(io, keys, inode)?
+        .map(|v| (inode, v))
+        .into_iter()
+        .collect();
+    with_entry(
+        t,
+        io,
+        keys,
+        obj,
+        parent_hint,
+        FileState { own, entry: None },
+    )
+}
+
+fn with_entry(
+    t: &Tree,
+    io: &mut dyn crate::tree::Io,
+    keys: &Keys,
+    obj: u64,
+    parent_hint: &[u64],
+    mut st: FileState,
+) -> Result<FileState, Error> {
     let mut dirs: Vec<u64> = st.parent().into_iter().collect();
     dirs.extend(parent_hint.iter().copied().filter(|d| *d != 0));
     for d in dirs {
