@@ -401,6 +401,40 @@ impl Store {
             .collect())
     }
 
+    /// Bytes of `f` from `off` into `out` (as many as fit, and as the
+    /// file holds): how many.
+    pub fn read_at(&self, f: u64, off: u64, out: &mut [u8]) -> Result<usize, Status> {
+        let mut got = 0;
+        while got < out.len() {
+            let want = (out.len() - got).min(fs::XFER_BYTES);
+            let r = self.call(fs::READ, &[f, off + got as u64, want as u64])?;
+            let n = (r[1] as usize).min(want);
+            out[got..got + n].copy_from_slice(&xfer()[..n]);
+            got += n;
+            if n < want {
+                break;
+            }
+        }
+        Ok(got)
+    }
+
+    /// Write `data` into `f` at `off` (the file grows if it must).
+    pub fn write_at(&self, f: u64, off: u64, data: &[u8]) -> Result<(), Status> {
+        let mut at = 0;
+        while at < data.len() {
+            let n = (data.len() - at).min(fs::XFER_BYTES);
+            xfer()[..n].copy_from_slice(&data[at..at + n]);
+            self.call(fs::WRITE, &[f, off + at as u64, n as u64])?;
+            at += n;
+        }
+        Ok(())
+    }
+
+    /// Make `f` exactly `len` bytes long.
+    pub fn truncate(&self, f: u64, len: u64) -> Result<(), Status> {
+        self.call(fs::TRUNCATE, &[f, len]).map(|_| ())
+    }
+
     pub fn read_all(&self, f: u64) -> Result<Vec<u8>, Status> {
         let (size, _, _) = self.stat(f)?;
         let mut out = Vec::with_capacity(size as usize);

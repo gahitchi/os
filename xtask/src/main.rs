@@ -430,7 +430,7 @@ fn user_binary(arch: Arch, release: bool, name: &str) -> PathBuf {
 
 /// Size of the virtual disk: the first MiB for the disk tests of
 /// milestone 4, the rest for the store (milestone 5).
-const DISK_BYTES: u64 = 64 << 20;
+const DISK_BYTES: u64 = 512 << 20;
 
 /// The virtual disk the disk driver works on, made once (and grown if an
 /// older, smaller one is there).
@@ -1302,6 +1302,9 @@ fn two_worlds(arch: Arch, seen: &[(String, String)]) -> Result<(), String> {
             .args(["one", "two"])
             .env_clear()
             .envs([("LANG", "C.UTF-8"), ("HOME", "/home"), ("PATH", "/bin")])
+            // A program that writes files (bigfile) works here instead
+            // of /home, Alaya's Linux home.
+            .env("TMPDIR", &dir)
             .output()
             .map_err(|e| format!("two-world check: run {name} here: {e}"))?;
         let linux = String::from_utf8_lossy(&out.stdout).into_owned();

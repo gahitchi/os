@@ -881,6 +881,10 @@ pub mod files {
     /// Caches nobody used for this many days are emptied (choice D).
     pub const CACHE_UNUSED_DAYS: u64 = 30;
     pub const AUTOSAVE_MS: u64 = 5000;
+    /// Saved at once when this many blocks of written data wait in the
+    /// store's memory (4 MiB): a very big file is written a piece at a
+    /// time (milestone 8b, step 5c).
+    pub const AUTOSAVE_BLOCKS: usize = 1024;
 }
 
 /// The screen, keyboard and mouse (milestone 6): what their drivers share
@@ -1670,6 +1674,8 @@ pub mod linux {
     /// Linux's event tools: eventfd, timerfd, epoll (milestone 8b, step
     /// 5b).
     pub const EVENTS: u64 = 13;
+    /// Files bigger than the world holds at once (milestone 8b, step 5c).
+    pub const BIGFILE: u64 = 14;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

@@ -88,6 +88,22 @@ const FIRST_PID: u64 = 100;
 
 const PAGE: u64 = 4096;
 /// Page flags of memory a program may not touch at all (PROT_NONE).
+/// A program to start: one of the world's own, or the first part of a
+/// file in Linux home (its store file and whole length), read further a
+/// piece at a time.
+#[derive(Clone, Copy)]
+pub struct Image<'a> {
+    pub bytes: &'a [u8],
+    pub home: Option<u64>,
+    pub len: usize,
+}
+
+impl<'a> Image<'a> {
+    pub fn elf(&self) -> Option<Elf<'a>> {
+        Elf::parse_movable_head(self.bytes, self.len)
+    }
+}
+
 pub const NO_ACCESS: u64 = u64::MAX;
 
 /// Linux error numbers.
@@ -99,6 +115,7 @@ pub mod e {
     pub const EINTR: i64 = 4;
     pub const EIO: i64 = 5;
     pub const EBADF: i64 = 9;
+    pub const ENOEXEC: i64 = 8;
     pub const ECHILD: i64 = 10;
     pub const EAGAIN: i64 = 11;
     pub const ENOMEM: i64 = 12;
@@ -204,6 +221,10 @@ pub struct Proc {
     /// Memory it asked for that gets its pages when first touched
     /// (milestone 8b, step 5a): start → (end, flags, or [`NO_ACCESS`]).
     lazy: BTreeMap<u64, (u64, u64)>,
+    /// Lazy memory that holds a Linux home file's bytes once touched
+    /// (step 5c: a very big program, a mapped file): start → (end, the
+    /// store file, where `start` is in it).
+    backed: BTreeMap<u64, (u64, u64, u64)>,
     brk_start: u64,
     brk: u64,
     mmap_next: u64,
@@ -505,8 +526,63 @@ impl World {
             return true;
         }
         match self.lazy_flags(p, page) {
-            Some(f) if f != NO_ACCESS => self.map_page(p, page, f).is_ok(),
+            Some(f) if f != NO_ACCESS => {
+                if self.map_page(p, page, f).is_err() {
+                    return false;
+                }
+                self.fill_backed(p, page);
+                true
+            }
             _ => false,
+        }
+    }
+
+    /// The parts of the fresh page at `page` of process `p` that hold a
+    /// Linux home file's bytes, read in.
+    pub fn fill_backed(&mut self, p: usize, page: u64) {
+        let parts: Vec<(u64, u64, u64, u64)> = self
+            .proc(p)
+            .backed
+            .range(..page + PAGE)
+            .rev()
+            .take_while(|(_, (end, _, _))| *end > page)
+            .map(|(&s, &(e, f, o))| (s, e, f, o))
+            .collect();
+        for (s, e, f, o) in parts {
+            let (from, to) = (s.max(page), e.min(page + PAGE));
+            if let (Some(dst), Some(h)) = (self.bytes(p, from, to - from), self.home.as_ref()) {
+                let _ = h.read_at(f, o + (from - s), dst);
+            }
+        }
+    }
+
+    /// Memory of process `p` in `start..end` holds nothing of a file any
+    /// more, or (with `from`) holds file `from.0` from `from.1` on.
+    pub fn set_backed(&mut self, p: usize, start: u64, end: u64, from: Option<(u64, u64)>) {
+        let backed = &mut self.proc_mut(p).backed;
+        let first = backed
+            .range(..start)
+            .next_back()
+            .map(|(&s, _)| s)
+            .unwrap_or(start);
+        let keys: Vec<u64> = backed.range(first..end).map(|(&s, _)| s).collect();
+        for k in keys {
+            let (e, f, o) = backed[&k];
+            if e <= start {
+                continue;
+            }
+            backed.remove(&k);
+            if k < start {
+                backed.insert(k, (start, f, o));
+            }
+            if e > end {
+                backed.insert(end, (e, f, o + (end - k)));
+            }
+        }
+        if let Some((f, o)) = from
+            && start < end
+        {
+            backed.insert(start, (end, f, o));
         }
     }
 
@@ -566,6 +642,10 @@ impl World {
             if a < b {
                 lazy.insert(a, (b, f));
             }
+        }
+        // Fresh memory holds nothing of a file.
+        if fill.is_some() {
+            self.set_backed(p, start, end, None);
         }
     }
 
@@ -731,6 +811,7 @@ impl World {
         }
         let pages = core::mem::take(&mut pr.pages);
         pr.lazy.clear();
+        pr.backed.clear();
         let spare = core::mem::take(&mut pr.spare);
         let space = pr.space;
         // The piece itself stays, empty again, for the next process: only
@@ -752,7 +833,17 @@ impl World {
     /// Place the segments of `elf` in process `p`'s memory, moved by
     /// `bias`. Returns the end of its highest segment and where its
     /// program headers are (0 if no segment holds them).
-    fn place(&mut self, p: usize, elf: &Elf, bias: u64) -> Result<(u64, u64), Error> {
+    /// Place program `elf` at `bias` in process `p`'s memory. A program
+    /// in Linux home (`home`: its store file) gets its pages when they
+    /// are first touched, read from the file then (step 5c): a very big
+    /// program need not fit in memory at once.
+    fn place(
+        &mut self,
+        p: usize,
+        elf: &Elf,
+        bias: u64,
+        home: Option<u64>,
+    ) -> Result<(u64, u64), Error> {
         // Each page once, with what all its segments need.
         let mut flags: BTreeMap<u64, u64> = BTreeMap::new();
         let mut top = 0;
@@ -776,19 +867,49 @@ impl World {
             }
             top = top.max(end);
         }
+        let mut phdr = 0;
+        let (phoff, _, _) = elf.headers();
+        for s in elf.segments() {
+            if phoff >= s.offset && phoff < s.offset + s.file_size {
+                phdr = s.vaddr + bias + (phoff - s.offset) as u64;
+            }
+        }
+        if let Some(id) = home {
+            // Runs of pages with the same flags, each lazy memory.
+            let mut run: Option<(u64, u64, u64)> = None;
+            for (&page, &f) in &flags {
+                match run {
+                    Some((a, b, g)) if b == page && g == f => run = Some((a, page + PAGE, g)),
+                    _ => {
+                        if let Some((a, b, g)) = run {
+                            self.set_lazy(p, a, b, |_| None, Some(g));
+                        }
+                        run = Some((page, page + PAGE, f));
+                    }
+                }
+            }
+            if let Some((a, b, g)) = run {
+                self.set_lazy(p, a, b, |_| None, Some(g));
+            }
+            for s in elf.segments() {
+                let from = s.vaddr + bias;
+                self.set_backed(
+                    p,
+                    from,
+                    from + s.file_size as u64,
+                    Some((id, s.offset as u64)),
+                );
+            }
+            return Ok((top, phdr));
+        }
         for (&page, &f) in &flags {
             self.map_page(p, page, f)?;
         }
-        let mut phdr = 0;
-        let (phoff, _, _) = elf.headers();
         for s in elf.segments() {
             let b = self
                 .bytes(p, s.vaddr + bias, s.file_size as u64)
                 .ok_or(Error::NoMemory)?;
             b.copy_from_slice(&elf.bytes[s.offset..s.offset + s.file_size]);
-            if phoff >= s.offset && phoff < s.offset + s.file_size {
-                phdr = s.vaddr + bias + (phoff - s.offset) as u64;
-            }
         }
         Ok((top, phdr))
     }
@@ -805,13 +926,13 @@ impl World {
     fn load(
         &mut self,
         p: usize,
-        image: &[u8],
+        image: Image,
         argv: &[String],
         env: &[String],
     ) -> Result<(u64, u64), Error> {
-        let elf = Elf::parse_movable(image).ok_or(Error::InvalidArgument)?;
+        let elf = image.elf().ok_or(Error::InvalidArgument)?;
         let bias = if elf.movable { PROGRAM_BASE } else { 0 };
-        let (top, phdr) = self.place(p, &elf, bias)?;
+        let (top, phdr) = self.place(p, &elf, bias, image.home)?;
         let (_, phent, phnum) = elf.headers();
         let mut start = elf.entry + bias;
         let mut loader = 0;
@@ -821,7 +942,7 @@ impl World {
             if !le.movable || le.interpreter().is_some() {
                 return Err(Error::InvalidArgument);
             }
-            self.place(p, &le, LOADER_BASE)?;
+            self.place(p, &le, LOADER_BASE, None)?;
             loader = LOADER_BASE;
             start = le.entry + LOADER_BASE;
         }
@@ -939,6 +1060,7 @@ impl World {
             space: 0,
             pages: BTreeMap::new(),
             lazy: BTreeMap::new(),
+            backed: BTreeMap::new(),
             brk_start: 0,
             brk: 0,
             mmap_next: MMAP_BASE,
@@ -1036,6 +1158,11 @@ impl World {
             let pr = self.proc_mut(p);
             pr.ut = ut;
             pr.space = space;
+            let image = Image {
+                bytes: image,
+                home: None,
+                len: image.len(),
+            };
             let (entry, sp) = self.load(p, image, argv, env)?;
             let th = self.new_thread(p, t)?;
             self.tasks[t] = Some(Task {

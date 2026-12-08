@@ -31,9 +31,9 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 14] = tests!(
+pub const TESTS: [Test; 15] = tests!(
     "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask",
-    "net", "sends", "mem", "events"
+    "net", "sends", "mem", "events", "bigfile"
 );
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
@@ -92,6 +92,13 @@ pub fn base_name(path: &str) -> String {
     String::from(&s[..s.len().min(15)])
 }
 
+/// What a mapping of a file is filled from.
+pub enum Source {
+    Bytes(Bytes),
+    /// A Linux home file: read a page at a time, when touched.
+    Home(u64),
+}
+
 /// Bytes of a file.
 #[derive(Clone)]
 pub enum Bytes {
@@ -123,12 +130,11 @@ pub enum Node {
     /// A folder of the world's own (milestone 8b, step 3c), or of Linux
     /// home: read with getdents64.
     Dir(String),
-    /// A file in Linux home (milestone 8b, step 3d): its path, its store
-    /// file, and its bytes while open (written back when it closes).
+    /// A file in Linux home (milestone 8b, step 3d): its path and its
+    /// store file (read and written a piece at a time, step 5c).
     Home {
         path: String,
         id: u64,
-        data: Vec<u8>,
     },
     /// The window end of a terminal pair (milestone 8b, step 3a); id 0
     /// is `/dev/ptmx` itself, before it is opened.
@@ -150,11 +156,9 @@ pub struct Open {
     refs: u32,
     pub pos: u64,
     pub nonblock: bool,
-    /// Opened for writing, writing at the end (O_APPEND), and written
-    /// since it was last written back (Linux home files).
+    /// Opened for writing, and writing at the end (O_APPEND).
     pub writable: bool,
     pub append: bool,
-    pub dirty: bool,
 }
 
 /// One descriptor of a process.
@@ -188,9 +192,9 @@ pub struct Files {
     /// Terminals whose window closed, with their session, for the world
     /// to tell (SIGHUP).
     pub hangups: Vec<(u64, u64)>,
-    /// Linux home files whose last descriptor closed after a write: their
-    /// store file and bytes, for the world to write back.
-    pub written: Vec<(u64, Vec<u8>)>,
+    /// Linux home files one of whose opens closed, for the world to
+    /// give what was written to the store.
+    pub written: Vec<u64>,
     /// Sockets, and the network's sockets to close (their last
     /// descriptor closed).
     pub sockets: BTreeMap<u64, crate::net::Socket>,
@@ -225,7 +229,6 @@ impl Files {
                 nonblock,
                 writable: false,
                 append: false,
-                dirty: false,
             },
         );
         self.next
@@ -259,10 +262,8 @@ impl Files {
                 self.events.closed(&n);
                 return;
             }
-            Node::Home { id, data, .. } => {
-                if f.dirty {
-                    self.written.push((id, data));
-                }
+            Node::Home { id, .. } => {
+                self.written.push(id);
                 return;
             }
             Node::PipeRead(p) => (p, true),
@@ -530,7 +531,6 @@ impl World {
                 Node::Home {
                     path: String::from(path),
                     id,
-                    data: home.read(id)?,
                 }
             });
         }
@@ -743,10 +743,12 @@ impl World {
             }
             Node::PipeWrite(_) => Ans::Now(-e::EBADF),
             Node::Dir(_) => Ans::Now(-e::EISDIR),
-            Node::Home { data, path, .. } => {
-                let at = (f.pos as usize).min(data.len());
-                let n = (data.len() - at).min(dst.len());
-                dst[..n].copy_from_slice(&data[at..at + n]);
+            Node::Home { id, path } => {
+                let n = match self.home.as_ref().map(|h| h.read_at(*id, f.pos, dst)) {
+                    Some(Ok(n)) => n,
+                    Some(Err(x)) => return Ans::Now(x),
+                    None => return Ans::Now(-e::EIO),
+                };
                 f.pos += n as u64;
                 let path = path.clone();
                 if n > 0 {
@@ -807,28 +809,34 @@ impl World {
         let Some(dst) = self.bytes(p, buf, len) else {
             return -e::EFAULT;
         };
-        let (b, path): (&[u8], &String) = match &self.files.open[&o].node {
-            Node::File { bytes, path } => (bytes.get(), path),
-            Node::Home { data, path, .. } => (data, path),
+        let (n, path) = match &self.files.open[&o].node {
+            Node::File { bytes, path } => {
+                let b = bytes.get();
+                let from = (at as usize).min(b.len());
+                let n = (b.len() - from).min(dst.len());
+                dst[..n].copy_from_slice(&b[from..from + n]);
+                (n, path.clone())
+            }
+            Node::Home { id, path } => match self.home.as_ref().map(|h| h.read_at(*id, at, dst)) {
+                Some(Ok(n)) => (n, path.clone()),
+                Some(Err(x)) => return x,
+                None => return -e::EIO,
+            },
             _ => return -e::ESPIPE,
         };
-        let from = (at as usize).min(b.len());
-        let n = (b.len() - from).min(dst.len());
-        dst[..n].copy_from_slice(&b[from..from + n]);
-        let path = path.clone();
         if n > 0 && is_data(&path) {
             self.proc_mut(p).sources.insert(path);
         }
         n as i64
     }
 
-    /// The bytes and path of the file open as `fd` in process `p` (for
-    /// mmap of a file).
-    pub fn file_of(&self, p: usize, fd: u64) -> Result<(Bytes, String), i64> {
+    /// The bytes (or the Linux home file) and path of the file open as
+    /// `fd` in process `p` (for mmap of a file).
+    pub fn file_of(&self, p: usize, fd: u64) -> Result<(Source, String), i64> {
         let o = self.ofd(p, fd).ok_or(-e::EBADF)?;
         match &self.files.open[&o].node {
-            Node::File { bytes, path } => Ok((bytes.clone(), path.clone())),
-            Node::Home { data, path, .. } => Ok((Bytes::Owned(data.clone()), path.clone())),
+            Node::File { bytes, path } => Ok((Source::Bytes(bytes.clone()), path.clone())),
+            Node::Home { id, path } => Ok((Source::Home(*id), path.clone())),
             _ => Err(-e::ENODEV),
         }
     }
@@ -842,21 +850,26 @@ impl World {
             return Ans::Now(-e::EFAULT);
         };
         if let Some(f) = self.files.open.get_mut(&o)
-            && let Node::Home { data, .. } = &mut f.node
+            && let Node::Home { id, .. } = &f.node
         {
             if !f.writable {
                 return Ans::Now(-e::EBADF);
             }
-            let at = if f.append { data.len() } else { f.pos as usize };
-            if at + src.len() > 64 << 20 {
-                return Ans::Now(-e::EFBIG);
+            let Some(home) = self.home.as_ref() else {
+                return Ans::Now(-e::EIO);
+            };
+            let at = if f.append {
+                match home.size_of(*id) {
+                    Ok(s) => s,
+                    Err(x) => return Ans::Now(x),
+                }
+            } else {
+                f.pos
+            };
+            if let Err(x) = home.write_at(*id, at, src) {
+                return Ans::Now(x);
             }
-            if data.len() < at + src.len() {
-                data.resize(at + src.len(), 0);
-            }
-            data[at..at + src.len()].copy_from_slice(src);
-            f.pos = (at + src.len()) as u64;
-            f.dirty = true;
+            f.pos = at + src.len() as u64;
             return Ans::Now(len as i64);
         }
         let nb = self.files.open[&o].nonblock;
@@ -1057,7 +1070,11 @@ impl World {
         let f = self.files.open.get_mut(&o).unwrap();
         let end = match &f.node {
             Node::File { bytes, .. } => bytes.get().len() as i64,
-            Node::Home { data, .. } => data.len() as i64,
+            Node::Home { id, .. } => match self.home.as_ref().map(|h| h.size_of(*id)) {
+                Some(Ok(s)) => s as i64,
+                Some(Err(x)) => return x,
+                None => return -e::EIO,
+            },
             Node::Dir(_) if off == 0 && whence == 0 => {
                 f.pos = 0;
                 return 0;
@@ -1085,7 +1102,14 @@ impl World {
             Node::PtyMaster(_) | Node::PtySlave(_) => (S_IFCHR | 0o620, 0, 1),
             Node::Null => (S_IFCHR | 0o666, 0, 1),
             Node::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
-            Node::Home { data, .. } => (S_IFREG | 0o644, data.len() as u64, 1),
+            Node::Home { id, .. } => (
+                S_IFREG | 0o644,
+                self.home
+                    .as_ref()
+                    .and_then(|h| h.size_of(*id).ok())
+                    .unwrap_or(0),
+                1,
+            ),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
             Node::Socket(_) => (0o140000 | 0o777, 0, 1),
             // Linux shows these as files of no kind ("anon_inode").

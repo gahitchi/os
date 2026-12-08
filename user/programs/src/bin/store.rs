@@ -147,7 +147,7 @@ fn put_words(buf: &mut [u8], at: usize, w: &[u64]) {
 fn main(info: &'static StartInfo) -> ! {
     let g = start::FIRST_GIVEN;
     let mut mem = Mem::new(info);
-    alaya_sys::heap::init(&mut mem, 4).expect("heap");
+    alaya_sys::heap::init(&mut mem, 10).expect("heap");
     // The store holds the keys and everyone's files: guarded.
     alaya_sys::space_guard(start::SPACE, true).expect("guard");
     let ep = g + fs::G_ENDPOINT;
@@ -336,6 +336,13 @@ fn main(info: &'static StartInfo) -> ! {
             }
             Ok(m) => {
                 let a = serve.handle(&m, now());
+                if m.label() == fs::WRITE
+                    && serve.store.unsaved_blocks() >= fs::AUTOSAVE_BLOCKS
+                    && rt::now_ms() >= serve.hold_until
+                    && serve.store.commit(now()).is_ok()
+                {
+                    last_save = rt::now_ms();
+                }
                 if matches!(
                     m.label(),
                     fs::SAVE | fs::RECORD_ACTION | fs::UNDO | fs::UNDO_CHANGE | fs::RESTORE

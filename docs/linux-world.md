@@ -413,8 +413,31 @@ poll and select too. Also `prctl` (`PR_SET_NAME`, `PR_GET_NAME`) and
 `sched_getaffinity`. The test program `events` (check 145, two-world)
 wakes an epoll wait from a second thread.
 
+## Very big files (step 5c, decision 187)
+
+Claude Code is one file of about 400 MB. Linux home no longer reads a
+file whole when it is opened:
+
+- An open file is read and written in 4 KiB pieces (`home.rs`, `Held`).
+  The world holds at most 2 MiB of pieces of all files together; written
+  pieces go to the store when 1 MiB of them wait, when the file's last
+  open closes, and on `fsync`. Cutting a file (`ftruncate`) and growing
+  it again reads zeros past the cut, as on Linux.
+- The store saves by itself once 4 MiB of written data wait in its
+  memory (`fs::AUTOSAVE_BLOCKS`), so writing a file far bigger than the
+  store's memory works. The store now has 16 MiB of its own, with a 10 MiB heap.
+- `execve` starts a program from Linux home: only its headers are read
+  first; every page of it is read from the file when the program first
+  touches it (`Proc.backed`). `mmap` of a Linux home file works the same
+  way.
+- The test disk is 512 MiB (a sparse file: only what is written takes
+  room on the machine that runs the tests).
+
+The test program `bigfile` (check 146, two-world) writes 12 MiB, reads
+it back whole, at places and through a mapping, cuts and grows it, and
+starts a copy of itself from Linux home.
+
 ## Next
 
-Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`): the
-event tools a JavaScript engine needs, very big files in Linux home,
+Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
 Alaya's own secure downloader, then Claude Code itself.

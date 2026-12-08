@@ -306,7 +306,7 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
             "echo /bin/*{enter}",
             || log_has(
                 &term,
-                "/bin/ask /bin/bash /bin/crash /bin/events /bin/git /bin/hello"
+                "/bin/ask /bin/bash /bin/bigfile /bin/crash /bin/events /bin/git"
             ),
             slow
         ),
