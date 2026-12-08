@@ -46,13 +46,13 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --package alaya-kernel --target x86_64-unknown-none -- -D warnings
-          cargo clippy --package alaya-abi --package alaya-cap --package alaya-sched --package alaya-crypto --package alaya-bundle --package alaya-store --package alaya-ui --all-targets -- -D warnings
-          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps \
+          cargo clippy --package alaya-abi --package alaya-cap --package alaya-sched --package alaya-crypto --package alaya-tls --package alaya-bundle --package alaya-store --package alaya-ui --all-targets -- -D warnings
+          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps --package alaya-fetch \
             --target x86_64-unknown-none --target-dir target/user -- -D warnings
           cargo clippy --package xtask -- -D warnings
 
       - name: Host tests (capability code, time budgets, toolkit)
-        run: cargo test --package alaya-abi --package alaya-cap --package alaya-sched --package alaya-crypto --package alaya-bundle --package alaya-ui
+        run: cargo test --package alaya-abi --package alaya-cap --package alaya-sched --package alaya-crypto --package alaya-tls --package alaya-bundle --package alaya-ui
 
       # The store (milestone 5): crypto test vectors, a power cut at every
       # disk write and flush, damaged blocks, and what recording reads costs.
@@ -190,7 +190,7 @@ jobs:
       - name: Clippy (ARM64)
         run: |
           cargo clippy --package alaya-kernel --target aarch64-unknown-none-softfloat -- -D warnings
-          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps \
+          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps --package alaya-fetch \
             --target aarch64-unknown-none --target-dir target/user -- -D warnings
 
       - name: Build image
@@ -249,6 +249,37 @@ jobs:
   # The TLA+ models (formal/): capabilities and revoke, the scheduler with
   # time budgets and lent time, the driver keeper's crash-and-resend rule,
   # and the store's commits. Each has must-fail checks too.
+  # Milestone 8b, step 5e: Alaya downloads Claude Code from Anthropic over
+  # the real internet, checks its fingerprint and starts it, inside the
+  # Linux world. Claude Code is Anthropic's own program: it is fetched
+  # only here, at run time, into this run's disk image, which is never
+  # published. While Claude Code's start is being built this step may
+  # fail without failing the run (its log says how far it got).
+  claude-code:
+    name: Claude Code inside Alaya
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 xorriso ovmf clang lld llvm curl
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install Rust (version from rust-toolchain.toml)
+        run: rustup toolchain install && rustup show
+
+      - name: Download and start Claude Code, KVM, 2 cores, 4 GiB
+        continue-on-error: true
+        run: cargo xtask test --accel kvm --cpus 2 --claude-code
+
   tla:
     name: TLA+ models
     runs-on: ubuntu-24.04

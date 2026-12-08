@@ -111,7 +111,7 @@ impl Net {
         }
     }
 
-    fn ask(&self, label: u64, w: &[u64]) -> (u64, [u64; 6]) {
+    pub fn ask(&self, label: u64, w: &[u64]) -> (u64, [u64; 6]) {
         match alaya_sys::ipc_call(self.ep, &Msg::new(label, w), Caps::default()) {
             Ok(m) => (m.label(), m.words),
             Err(_) => (n::BAD, [0; 6]),
@@ -119,7 +119,7 @@ impl Net {
     }
 
     /// The names server Alaya uses: (address, port).
-    fn names(&self) -> (u32, u16) {
+    pub fn names(&self) -> (u32, u16) {
         let (_, w) = self.ask(n::INFO, &[]);
         (w[3] as u32, (w[3] >> 32) as u16)
     }

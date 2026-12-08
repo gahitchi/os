@@ -472,6 +472,33 @@ impl Home {
         }
     }
 
+    /// An empty file at `path` (folders made as needed; a file there is
+    /// emptied): its store file.
+    pub fn fresh_file(&mut self, path: &str) -> Result<u64, i64> {
+        let mut at = 0;
+        while let Some(i) = path[at + 1..].find('/') {
+            let dir = &path[..at + 1 + i];
+            if dir.len() > "/home".len() {
+                let r = self.mkdir(dir);
+                if r != 0 && r != -e::EEXIST {
+                    return Err(r);
+                }
+            }
+            at += 1 + i;
+        }
+        let id = match self.find(path) {
+            Ok((id, false)) => id,
+            Ok((_, true)) => return Err(-e::EISDIR),
+            Err(_) => {
+                let (dir, name) = self.parent(path)?;
+                self.make(dir, name, false)?
+            }
+        };
+        self.store.truncate(id, 0).map_err(errno)?;
+        self.unsaved.set(true);
+        Ok(id)
+    }
+
     pub fn mkdir(&mut self, path: &str) -> i64 {
         let r = (|| {
             let (dir, name) = self.parent(path)?;

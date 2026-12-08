@@ -33,6 +33,7 @@ mod calls;
 mod events;
 mod files;
 mod home;
+mod install;
 mod net;
 mod requests;
 mod signals;
@@ -105,6 +106,9 @@ impl<'a> Image<'a> {
 }
 
 pub const NO_ACCESS: u64 = u64::MAX;
+
+/// Page tables added at a time when a space runs out (256 of them).
+const TABLE_POOL_BITS: u8 = 20;
 
 /// Linux error numbers.
 #[allow(dead_code)]
@@ -367,6 +371,10 @@ pub struct World {
     priority: u64,
     clock_hz: u64,
     seed: u64,
+    /// The world's notification (its clock ticks there).
+    ntfn: u64,
+    /// Programs Alaya downloaded, by source (step 5d).
+    installed: [Option<String>; install::SOURCES.len()],
 }
 
 fn at(index: u64) -> At {
@@ -465,11 +473,11 @@ impl World {
             self.free.push(here);
             return Err(e);
         }
-        alaya_sys::page_map(here, start::SPACE, Self::window(p) + addr, map::WRITE)?;
+        self.map_growing(None, here, start::SPACE, Self::window(p) + addr, map::WRITE)?;
         let there = self.slot()?;
         alaya_sys::copy(at(there), at(here), rights::ALL)?;
         if flags != NO_ACCESS {
-            alaya_sys::page_map(there, space, addr, flags)?;
+            self.map_growing(Some(p), there, space, addr, flags)?;
         }
         self.proc_mut(p)
             .pages
@@ -509,7 +517,36 @@ impl World {
         if flags == NO_ACCESS {
             return Ok(());
         }
-        alaya_sys::page_map(there, space, addr, flags)
+        self.map_growing(Some(p), there, space, addr, flags)
+    }
+
+    /// Map `page` into `space` (process `p`'s, or the world's own for
+    /// None); when the space has no page tables left, it gets 256 more
+    /// (1 MiB, from the process's memory or the world's) and the page is
+    /// mapped again. Big programs spread over gigabytes (step 5e).
+    fn map_growing(
+        &mut self,
+        p: Option<usize>,
+        page: u64,
+        space: u64,
+        addr: u64,
+        flags: u64,
+    ) -> Result<(), Error> {
+        match alaya_sys::page_map(page, space, addr, flags) {
+            Err(Error::NoMemory) => {}
+            r => return r,
+        }
+        let pool = self.slot()?;
+        let made = match p {
+            Some(p) => self.proc_retype(p, Kind::Untyped, TABLE_POOL_BITS, pool),
+            None => alaya_sys::retype(self.mem.ut, Kind::Untyped, TABLE_POOL_BITS, 1, at(pool)),
+        };
+        if let Err(e) = made.and_then(|_| alaya_sys::space_assign(space, pool)) {
+            self.free.push(pool);
+            return Err(e);
+        }
+        self.free.push(pool);
+        alaya_sys::page_map(page, space, addr, flags)
     }
 
     /// The flags of the lazy memory of process `p` at `addr`, if any.
@@ -1094,7 +1131,11 @@ impl World {
         self.start_program(
             String::from(name),
             &exe,
-            image,
+            Image {
+                bytes: image,
+                home: None,
+                len: image.len(),
+            },
             &argv,
             &env,
             fds,
@@ -1112,7 +1153,7 @@ impl World {
         &mut self,
         name: String,
         exe: &str,
-        image: &[u8],
+        image: Image,
         argv: &[String],
         env: &[String],
         fds: Vec<Option<Fd>>,
@@ -1158,11 +1199,6 @@ impl World {
             let pr = self.proc_mut(p);
             pr.ut = ut;
             pr.space = space;
-            let image = Image {
-                bytes: image,
-                home: None,
-                len: image.len(),
-            };
             let (entry, sp) = self.load(p, image, argv, env)?;
             let th = self.new_thread(p, t)?;
             self.tasks[t] = Some(Task {
@@ -1565,6 +1601,8 @@ fn main(info: &'static StartInfo) -> ! {
         priority: info.priority,
         clock_hz: info.clock_hz,
         seed: alaya_sys::clock() | 1,
+        ntfn,
+        installed: [const { None }; install::SOURCES.len()],
     };
     // Linux home: through the store, as the person logged in.
     let store = g + alaya_programs::desktop::APP_G_STORE;
@@ -1592,6 +1630,26 @@ fn main(info: &'static StartInfo) -> ! {
             continue;
         }
         let label = m.label();
+        if m.badge == 0 && label == lx::INSTALL {
+            // Alaya asks for a program from the internet (step 5d): the
+            // world answers once it is in Linux home, or why not.
+            let r = w.install(m.words[0] as usize);
+            let _ = alaya_sys::reply(rep, &Msg::new(lx::DONE, &r));
+            w.settle();
+            continue;
+        }
+        if m.badge == 0 && label == lx::RUN_INSTALLED {
+            match w.start_installed(m.words[0] as usize, rep) {
+                Ok(_) => rep = w.new_rep(),
+                Err(Error::NoMemory) => {
+                    let _ = alaya_sys::reply(rep, &Msg::new(lx::BUSY, &[]));
+                }
+                Err(_) => {
+                    let _ = alaya_sys::reply(rep, &Msg::new(lx::BAD, &[]));
+                }
+            }
+            continue;
+        }
         if m.badge == 0 {
             // Alaya asks: run a Linux program and answer when it ends.
             let test = files::TESTS

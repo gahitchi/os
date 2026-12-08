@@ -371,9 +371,11 @@ impl<'a> Session<'a> {
             let k = &mut self.s.k;
             let mut a = App {
                 // The Linux world holds whole Linux processes (bash, git,
-                // ripgrep and their children): 128 MiB.
+                // ripgrep and their children): 128 MiB, or 1 GiB on a
+                // machine with room for Claude Code (step 5e).
                 ut: if r == role::LINUX {
-                    carve(k, big, 27, "128 MiB for the Linux world")
+                    let (bits, _, _) = linux_bits(info);
+                    carve(k, big, bits, "memory for the Linux world")
                 } else {
                     carve(k, big, 24, "16 MiB for an app")
                 },
@@ -504,8 +506,16 @@ impl<'a> Session<'a> {
                 name,
                 image,
                 untyped: a.ut,
-                table_bits: if r == role::LINUX { 15 } else { 10 },
-                own_bits: if r == role::LINUX { 26 } else { 23 },
+                table_bits: if r == role::LINUX {
+                    linux_bits(info).2
+                } else {
+                    10
+                },
+                own_bits: if r == role::LINUX {
+                    linux_bits(info).1
+                } else {
+                    23
+                },
                 priority: APP_PRIORITY,
                 sc: app_sc,
                 clock_sc: clock,
@@ -1141,6 +1151,9 @@ pub(crate) fn run<'a>(
     crate::m8n::run(&mut x, pass);
     crate::m8n::what_it_sends(pass);
     crate::m8p::run(pass);
+    if x.s.k.info.flags & alaya_sys::abi::boot_flags::CLAUDE_CODE != 0 {
+        crate::m8p::claude_code(pass);
+    }
     x
 }
 
@@ -1173,5 +1186,22 @@ impl Session<'_> {
         )
         .unwrap();
         Files { ep: h }
+    }
+}
+
+/// The Linux world's memory: (all of it, its own part, its handle table)
+/// in bits. 128 MiB normally; on a machine whose biggest free block is 2
+/// GiB or more (4 GiB of memory), 1 GiB, with room for 256 Ki handles (two a page), so a
+/// program as big as Claude Code fits (milestone 8b, step 5e).
+pub(crate) fn linux_bits(info: &BootInfo) -> (u8, u8, u8) {
+    let biggest = info.untyped[..info.untyped_count as usize]
+        .iter()
+        .map(|b| b.size_bits)
+        .max()
+        .unwrap_or(0);
+    if biggest >= 31 {
+        (30, 27, 18)
+    } else {
+        (27, 26, 15)
     }
 }

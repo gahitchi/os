@@ -1,0 +1,15 @@
+[package]
+name = "alaya-fetch"
+description = "Alaya's own secure downloader: HTTPS through Alaya's network program, and the installer of programs published with a manifest of fingerprints"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+bench = false
+test = false
+
+[dependencies]
+alaya-crypto = { path = "../../crypto" }
+alaya-tls = { path = "../../tls" }

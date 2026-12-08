@@ -17,7 +17,9 @@
 
 #![no_std]
 
+pub mod chacha;
 pub mod ed25519;
+pub mod rsa;
 
 /// The AES S-box.
 const SBOX: [u8; 256] = {
@@ -309,6 +311,24 @@ impl Hmac {
 }
 
 /// Compare without stopping at the first difference.
+/// HKDF-Extract with SHA-256 (RFC 5869).
+pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
+    Hmac::new(salt).mac(&[ikm])
+}
+
+/// HKDF-Expand with SHA-256 (RFC 5869): fills `out` (at most 8160 bytes).
+pub fn hkdf_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) {
+    let h = Hmac::new(prk);
+    let mut t = [0u8; 32];
+    let mut have = 0;
+    for (i, chunk) in out.chunks_mut(32).enumerate() {
+        let n = [(i + 1) as u8];
+        t = h.mac(&[&t[..have], info, &n]);
+        have = 32;
+        chunk.copy_from_slice(&t[..chunk.len()]);
+    }
+}
+
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
@@ -459,6 +479,23 @@ pub fn pin_key(pin: &[u8], salt: &[u8], work: &mut [[u8; 32]]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hkdf_rfc5869_case_1() {
+        let ikm = [0x0bu8; 22];
+        let salt: [u8; 13] = core::array::from_fn(|i| i as u8);
+        let info: [u8; 10] = core::array::from_fn(|i| 0xf0 + i as u8);
+        let prk = hkdf_extract(&salt, &ikm);
+        assert_eq!(
+            prk[..4],
+            [0x07, 0x77, 0x09, 0x36],
+            "PRK starts 077709362c2e32df"
+        );
+        let mut okm = [0u8; 42];
+        hkdf_expand(&prk, &info, &mut okm);
+        assert_eq!(okm[..8], [0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a]);
+        assert_eq!(okm[34..], [0x72, 0x08, 0xd5, 0xb8, 0x87, 0x18, 0x58, 0x65]);
+    }
 
     #[test]
     fn pin_key_depends_on_everything() {

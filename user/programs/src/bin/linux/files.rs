@@ -57,6 +57,12 @@ macro_rules! libs {
 const LOADER: &str = "ld-musl-x86_64.so.1";
 #[cfg(target_arch = "aarch64")]
 const LOADER: &str = "ld-musl-aarch64.so.1";
+/// The name musl's C library has on Alpine Linux, which programs built
+/// there ask for (Claude Code does): the same file (step 5e).
+#[cfg(target_arch = "x86_64")]
+const ALPINE_LIBC: &str = "libc.musl-x86_64.so.1";
+#[cfg(target_arch = "aarch64")]
+const ALPINE_LIBC: &str = "libc.musl-aarch64.so.1";
 
 pub const LIBS: [Test; 3] = libs!(
     LOADER => "libc.so", "libc.so" => "libc.so", "libgreet.so" => "libgreet.so"
@@ -64,7 +70,10 @@ pub const LIBS: [Test; 3] = libs!(
 
 /// The library file at `path` (`/lib/...`).
 pub fn library(path: &str) -> Option<&'static [u8]> {
-    let name = path.strip_prefix("/lib/")?;
+    let mut name = path.strip_prefix("/lib/")?;
+    if name == ALPINE_LIBC {
+        name = "libc.so";
+    }
     LIBS.iter()
         .find(|t| t.name == name && !t.image.is_empty())
         .map(|t| t.image)
