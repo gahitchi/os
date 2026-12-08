@@ -15,6 +15,8 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -132,5 +134,15 @@ int main(void)
     prctl(PR_SET_NAME, "event-loop");
     prctl(PR_GET_NAME, name);
     printf("thread name: %s\n", name);
+
+    /* What big programs ask about the machine (Claude Code, step 5e). */
+    struct sysinfo si;
+    printf("sysinfo: %s\n",
+           sysinfo(&si) == 0 && si.totalram > 0 && si.mem_unit > 0 &&
+                   si.freeram <= si.totalram ? "memory known" : "?");
+    int d1 = dup(1), d2 = dup(1);
+    long cr = syscall(SYS_close_range, d1 < d2 ? d1 : d2, d1 < d2 ? d2 : d1, 0);
+    printf("close_range: %s\n",
+           cr == 0 && write(d1, "", 0) < 0 && errno == EBADF ? "closed" : "?");
     return 0;
 }

@@ -36,7 +36,9 @@ the timer: 1 ready 3\n\
 one shot: 1 ready 4\n\
 one shot again: 0 ready\n\
 removing twice: refused\n\
-thread name: event-loop\n";
+thread name: event-loop\n\
+sysinfo: memory known\n\
+close_range: closed\n";
 
 /// What the Linux test program `bigfile` prints (`user/linux/tests/bigfile.c`).
 const BIGFILE_SAYS: &str = "wrote 12 MiB, its size: 12 MiB\n\

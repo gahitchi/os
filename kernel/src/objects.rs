@@ -229,9 +229,10 @@ pub fn thread(
                     th.regs.jump(a[1], a[2]);
                     OK
                 }
-                linux::REGS | linux::SET_REGS | linux::CLONE if !stopped && !asking => {
-                    Err(Error::Busy)
-                }
+                // Reading is also allowed while a fault waits for its answer
+                // (the Linux world's crash notes).
+                linux::REGS if !stopped && th.flags & tflag::FAULTING == 0 => Err(Error::Busy),
+                linux::SET_REGS | linux::CLONE if !stopped && !asking => Err(Error::Busy),
                 linux::REGS => done([0, 1, 2, 3].map(|k| th.regs.reg(a[1] + k))),
                 linux::SET_REGS => {
                     if a[2] > 3 {

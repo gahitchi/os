@@ -190,6 +190,29 @@ impl World {
                 }
             }
             Sys::Link => -e::EPERM,
+            Sys::Sysinfo => self.sysinfo(p, a[0]),
+            Sys::CloseRange => {
+                // close_range(first, last, flags): CLOSE_RANGE_CLOEXEC (4)
+                // only marks them; other flags are not known.
+                let (first, last, flags) = (a[0], a[1], a[2]);
+                if flags & !4 != 0 || first > last {
+                    return Ans::Now(-e::EINVAL);
+                }
+                let open: Vec<u64> = (0..self.proc(p).fds.len() as u64)
+                    .filter(|&fd| fd >= first && fd <= last)
+                    .filter(|&fd| self.proc(p).fds[fd as usize].is_some())
+                    .collect();
+                for fd in open {
+                    if flags & 4 != 0 {
+                        if let Some(f) = self.proc_mut(p).fds[fd as usize].as_mut() {
+                            f.cloexec = true;
+                        }
+                    } else {
+                        self.close_fd(p, fd);
+                    }
+                }
+                0
+            }
             Sys::Umask => {
                 let old = self.proc(p).umask;
                 self.proc_mut(p).umask = a[0] & 0o777;
@@ -1083,5 +1106,32 @@ impl World {
             SET_PDEATHSIG | SET_DUMPABLE | SET_NO_NEW_PRIVS => 0,
             _ => -e::EINVAL,
         }
+    }
+}
+
+impl World {
+    /// sysinfo: the time since boot, and memory as the Linux world has
+    /// it (JavaScript engines size their heaps from it).
+    fn sysinfo(&mut self, p: usize, at: u64) -> i64 {
+        let hz = self.clock_hz.max(1);
+        let up = alaya_sys::clock() / hz;
+        let (total, free) = match alaya_sys::inspect(alaya_sys::At {
+            table: alaya_sys::abi::start::TABLE,
+            index: self.mem.ut,
+        }) {
+            Ok(i) => (
+                1u64 << i.size_bits,
+                i.badge_or_free.min(1u64 << i.size_bits),
+            ),
+            Err(_) => (1 << 30, 1 << 29),
+        };
+        let mut b = [0u8; 112];
+        b[0..8].copy_from_slice(&up.to_le_bytes());
+        b[32..40].copy_from_slice(&total.to_le_bytes());
+        b[40..48].copy_from_slice(&free.to_le_bytes());
+        let procs = self.procs.iter().flatten().count() as u16;
+        b[80..82].copy_from_slice(&procs.to_le_bytes());
+        b[104..108].copy_from_slice(&1u32.to_le_bytes());
+        if self.put(p, at, &b) { 0 } else { -e::EFAULT }
     }
 }

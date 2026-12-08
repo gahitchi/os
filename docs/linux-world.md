@@ -463,6 +463,12 @@ test names server then also answers real names) and runs it with
 again adds a pool; the world's `map_growing`), the world's 1 GiB and
 256 Ki handles (`m6b::linux_bits`, on machines with 4 GiB or more), and
 musl under Alpine's name. Claude Code is never put in an image.
+After its first real start (787 requests, then a crash), the world
+learned `sysinfo` (memory as the world has it; JavaScript engines size
+their heaps from it) and `close_range`, names every request it does not
+know, and prints a crashed thread's pc, its place in the program's file
+and its registers (the kernel now lets the world read the registers of a
+thread whose fault waits for an answer).
 
 ## Next
 
