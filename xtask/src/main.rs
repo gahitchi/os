@@ -937,7 +937,16 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
         opts.cpus, opts.timeout
     );
     // The test internet the network checks talk to (milestone 8b, step 4).
-    let test_internet = opts.fault.is_none() && testnet::start();
+    // Its publisher of releases serves this architecture's `hello`.
+    let program = fs::read(
+        root()
+            .join("build")
+            .join("linux-tests")
+            .join(opts.arch.name())
+            .join("hello"),
+    )
+    .unwrap_or_default();
+    let test_internet = opts.fault.is_none() && testnet::start(program);
     let mut skipped_internet = false;
     let qmp_path = root().join(format!("build/qmp-{}.sock", std::process::id()));
     let _ = fs::remove_file(&qmp_path);
@@ -1248,8 +1257,10 @@ const LINUX_OUT_MARKER: &str = "linux: ";
 
 /// Linux test programs that talk to the test internet by its names
 /// (milestone 8b, step 4b) or to the fake internet of a trial (step 4e):
-/// not run here.
-const ONLY_IN_ALAYA: [&str; 2] = ["net", "sends"];
+/// not run here. Nor is `claude`: the program check 147 downloads from
+/// the test publisher (this machine's own `hello`, which init compares
+/// with `/bin/hello` in Alaya; step 5d).
+const ONLY_IN_ALAYA: [&str; 3] = ["net", "sends", "claude"];
 
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];

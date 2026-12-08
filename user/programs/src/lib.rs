@@ -1641,6 +1641,25 @@ pub mod linux {
     /// ..." lines), places it sent to, and web addresses its file
     /// mentions that the trial did not see.
     pub const TRIAL: u64 = 5;
+    /// Download a program for the Linux world (milestone 8b, step 5d):
+    /// word 0 = which ([`CLAUDE_CODE`] or [`TEST_DOWNLOAD`]). The world
+    /// fetches the publisher's newest release over Alaya's own HTTPS,
+    /// checks its size and fingerprint (SHA-256) against the release's
+    /// list, and keeps it in Linux home. [`DONE`] words = 0 or why not
+    /// (1 no address, 2 no connection, 3 certificate refused, 4 secure
+    /// connection failed, 5 the server said no, 6 broken release list, 7
+    /// wrong size, 8 wrong fingerprint, 9 unknown source, 10 Linux home
+    /// failed), its size, the first 8 bytes of its fingerprint, seconds
+    /// it took.
+    pub const INSTALL: u64 = 6;
+    /// Run the program [`INSTALL`] downloaded (word 0 = which) with
+    /// [`ARGS`] and [`ENV`]; answered like [`RUN`].
+    pub const RUN_INSTALLED: u64 = 7;
+    /// Download sources.
+    pub const CLAUDE_CODE: u64 = 0;
+    pub const TEST_DOWNLOAD: u64 = 1;
+    /// The test publisher's release whose list gives a wrong fingerprint.
+    pub const TEST_BROKEN: u64 = 2;
     /// The Linux test programs (`user/linux/tests`).
     pub const HELLO: u64 = 0;
     pub const SANDBOX: u64 = 1;

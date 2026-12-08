@@ -2,7 +2,10 @@
 //! Milestone 8b, step 5: Claude Code inside Alaya. Its checks start with
 //! what such a big program needs from the Linux world.
 
+use core::sync::atomic::Ordering::SeqCst;
+
 use alaya_programs::linux as lx;
+use alaya_sys::{Caps, Msg, say};
 
 /// What the Linux test program `mem` prints (`user/linux/tests/mem.c`),
 /// on Linux and in Alaya alike.
@@ -85,5 +88,79 @@ pub(crate) fn run(pass: &mut dyn FnMut(&str)) {
     );
     pass(
         "a Linux program writes a 12 MiB file in Linux home and reads it back whole, at places and through a mapping, cuts and grows it, and starts a program from a copy there: the world holds only small pieces at once",
+    );
+
+    // ---- 147. Alaya's own secure downloader (step 5d).
+    downloads(pass);
+}
+
+/// Ask the Linux world for a download: its [`lx::DONE`] words.
+fn install(which: u64) -> [u64; 6] {
+    let m = alaya_sys::ipc_call(
+        crate::m8f::world_ep(),
+        &Msg::new(lx::INSTALL, &[which]),
+        Caps::default(),
+    )
+    .expect("the Linux world");
+    assert!(
+        m.label() == lx::DONE,
+        "the Linux world answered {}",
+        m.label()
+    );
+    m.words
+}
+
+/// Check 147 (decision 188): the Linux world downloads a program over
+/// Alaya's own HTTPS from the test internet's publisher, laid out like
+/// Claude Code's, checks its fingerprint, keeps it in Linux home and runs
+/// it; a release whose fingerprint does not match is refused and not
+/// kept.
+fn downloads(pass: &mut dyn FnMut(&str)) {
+    if !crate::m8n::TEST_INTERNET.load(SeqCst) {
+        say!("downloads: no test internet on this machine; skipped");
+        pass("downloads over Alaya's own HTTPS (skipped: no test internet here)");
+        return;
+    }
+    let w = install(lx::TEST_DOWNLOAD);
+    assert!(
+        w[0] == 0 && w[1] > 0,
+        "the test download failed ({}) after {} bytes",
+        w[0],
+        w[1]
+    );
+    say!(
+        "downloads: {} bytes in {} s, fingerprint {:016x}...",
+        w[1],
+        w[3],
+        u64::from_be_bytes(w[2].to_le_bytes())
+    );
+    // What it prints is what the same program prints from /bin.
+    let ran = alaya_sys::ipc_call(
+        crate::m8f::world_ep(),
+        &Msg::new(lx::RUN_INSTALLED, &[lx::TEST_DOWNLOAD]),
+        Caps::default(),
+    )
+    .expect("the Linux world");
+    assert!(
+        ran.label() == lx::DONE,
+        "the Linux world answered {}",
+        ran.label()
+    );
+    let hello = crate::m8f::run_linux_words(lx::HELLO);
+    assert!(
+        ran.words[0] == 0 && ran.words[1] == hello[1] && ran.words[2] == hello[2],
+        "the downloaded program ended with {} after printing {} bytes (hello: {})",
+        ran.words[0],
+        ran.words[1],
+        hello[1]
+    );
+    let bad = install(lx::TEST_BROKEN);
+    assert!(
+        bad[0] == 8,
+        "a release with a wrong fingerprint was not refused as such ({})",
+        bad[0]
+    );
+    pass(
+        "the Linux world downloads a program over Alaya's own HTTPS (TLS 1.3, certificate checked, through a redirect), checks its fingerprint, keeps it in Linux home and runs it; a release with a wrong fingerprint is refused",
     );
 }

@@ -41,6 +41,9 @@ pub(crate) const TIME_PORT: u64 = 47_123;
 static EP: AtomicU64 = AtomicU64::new(0);
 /// The network program runs (there is a card).
 static RUNNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The test machine runs the test internet (found by check 140).
+pub(crate) static TEST_INTERNET: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 static CHANNEL: [AtomicU64; n::CHANNELS as usize] =
     [const { AtomicU64::new(0) }; n::CHANNELS as usize];
 static XFER: [AtomicU64; (n::CHANNELS * n::XFER_PAGES) as usize] =
@@ -404,6 +407,7 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
                 "a name that does not exist got an address"
             );
             say!("network: the test internet answered (TCP and names)");
+            TEST_INTERNET.store(true, SeqCst);
             let timed = sleep_until(15_000, || ask(n::TIME, &[]).0 == n::OK);
             assert!(timed, "the network did not get the time of day");
             let (_, t) = ask(n::TIME, &[]);

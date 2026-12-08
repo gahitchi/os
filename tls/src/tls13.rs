@@ -207,7 +207,7 @@ impl<T: Transport> Conn<T> {
                     return Ok((kind, body));
                 }
             }
-            let mut buf = [0u8; 8192];
+            let mut buf = alloc::vec![0u8; 8192];
             let n = self.t.recv(&mut buf)?;
             if n == 0 {
                 return Err(Error::Closed);

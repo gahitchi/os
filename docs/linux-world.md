@@ -437,7 +437,21 @@ The test program `bigfile` (check 146, two-world) writes 12 MiB, reads
 it back whole, at places and through a mapping, cuts and grows it, and
 starts a copy of itself from Linux home.
 
+## Downloaded programs (step 5d, decision 188)
+
+Alaya asks the world for a program with `lx::INSTALL` (word 0 = which
+source in `install.rs`: Claude Code, or the boot tests' test
+publisher). The world fetches the publisher's stable release over
+Alaya's own HTTPS (see `docs/network.md`), writes it piece by piece to
+`download.part` in its folder in Linux home, checks its size and SHA-256
+fingerprint against the release's list, and only then renames it to its
+version (`~/.local/share/claude/versions/<version>` for Claude Code, as
+Claude Code's own installer does). `lx::RUN_INSTALLED` runs it like a
+test program, straight from Linux home (pages read on first touch). The
+answer says why a download failed (no address, no connection, refused
+certificate, the server said no, wrong size, wrong fingerprint...).
+
 ## Next
 
 Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
-Alaya's own secure downloader, then Claude Code itself.
+Claude Code itself starts (step 5e), then its rules screen (step 5f).

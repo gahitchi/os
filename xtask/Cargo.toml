@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 alaya-bundle = { path = "../bundle" }
 alaya-crypto = { path = "../crypto" }
+alaya-tls = { path = "../tls" }

@@ -47,7 +47,7 @@ jobs:
         run: |
           cargo clippy --package alaya-kernel --target x86_64-unknown-none -- -D warnings
           cargo clippy --package alaya-abi --package alaya-cap --package alaya-sched --package alaya-crypto --package alaya-tls --package alaya-bundle --package alaya-store --package alaya-ui --all-targets -- -D warnings
-          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps \
+          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps --package alaya-fetch \
             --target x86_64-unknown-none --target-dir target/user -- -D warnings
           cargo clippy --package xtask -- -D warnings
 
@@ -190,7 +190,7 @@ jobs:
       - name: Clippy (ARM64)
         run: |
           cargo clippy --package alaya-kernel --target aarch64-unknown-none-softfloat -- -D warnings
-          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps \
+          RUSTFLAGS="-C relocation-model=static" cargo clippy --package alaya-init --package alaya-sys --package alaya-programs --package alaya-apps --package alaya-fetch \
             --target aarch64-unknown-none --target-dir target/user -- -D warnings
 
       - name: Build image

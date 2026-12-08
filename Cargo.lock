@@ -36,6 +36,14 @@ name = "alaya-crypto"
 version = "0.0.1"
 
 [[package]]
+name = "alaya-fetch"
+version = "0.0.1"
+dependencies = [
+ "alaya-crypto",
+ "alaya-tls",
+]
+
+[[package]]
 name = "alaya-init"
 version = "0.0.1"
 dependencies = [
@@ -59,8 +67,10 @@ name = "alaya-programs"
 version = "0.0.1"
 dependencies = [
  "alaya-crypto",
+ "alaya-fetch",
  "alaya-store",
  "alaya-sys",
+ "alaya-tls",
 ]
 
 [[package]]
@@ -98,4 +108,5 @@ version = "0.0.1"
 dependencies = [
  "alaya-bundle",
  "alaya-crypto",
+ "alaya-tls",
 ]

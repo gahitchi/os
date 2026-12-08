@@ -40,6 +40,8 @@ bench = false
 alaya-sys = { path = "../sys" }
 alaya-store = { path = "../../store" }
 alaya-crypto = { path = "../../crypto" }
+alaya-fetch = { path = "../fetch" }
+alaya-tls = { path = "../../tls" }
 
 [[bin]]
 name = "store"

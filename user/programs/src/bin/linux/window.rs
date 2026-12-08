@@ -148,7 +148,19 @@ impl World {
         env.push(String::from("TERM=dumb"));
         let mut exe = String::from("/bin/");
         exe.push_str(name);
-        let started = self.start_program(String::from(name), &exe, image, &argv, &env, fds, None);
+        let started = self.start_program(
+            String::from(name),
+            &exe,
+            crate::Image {
+                bytes: image,
+                home: None,
+                len: image.len(),
+            },
+            &argv,
+            &env,
+            fds,
+            None,
+        );
         let (j, p) = match started {
             Ok(x) => x,
             Err(e) => {

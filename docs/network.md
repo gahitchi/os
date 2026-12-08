@@ -95,11 +95,12 @@ history.
 
 ## The test internet
 
-`cargo xtask test` runs three small services on the test machine's own
+`cargo xtask test` runs four small services on the test machine's own
 loopback (`xtask/src/testnet.rs`), which QEMU's user network shows to
 Alaya as 10.0.2.2: a line service (TCP 47001, answers each line), a
-names server (UDP 47053, knows `alaya.test`) and a time server (UDP
-47123, the machine's clock). The checks point Alaya at them, so the
+names server (UDP 47053, knows `alaya.test`), a time server (UDP
+47123, the machine's clock) and a publisher of releases (HTTPS 47443,
+see below). The checks point Alaya at them, so the
 tests need no real internet. If the services are running and Alaya does
 not reach them, the test fails; the phone script has none, and Alaya says
 the conversation part was skipped.
@@ -110,3 +111,35 @@ machine checks it is its own, within five minutes). Check 141: the Linux
 program `net` (musl) looks up `alaya.test` through `/etc/resolv.conf`,
 talks TCP, connects without waiting and polls, meets a closed port and
 an unknown name, and knows the date.
+
+## Secure connections and downloads (decision 188)
+
+Alaya has its own HTTPS, in Rust, with no outside libraries:
+
+- `crypto/`: X25519, ChaCha20-Poly1305, HKDF, SHA-384 and RSA (PKCS#1
+  v1.5 and PSS signatures), each tested against its standard's examples.
+- `tls/` (`alaya-tls`): a TLS 1.3 client (and a server, for tests) with
+  one cipher suite (TLS_CHACHA20_POLY1305_SHA256) and X25519; X.509
+  chains checked by name (wildcards too), dates and RSA signatures up to
+  the roots in `tls/roots/` (GTS Root R1 and ISRG Root X1 for now);
+  HTTP/1.1 GET whose body is handed on in pieces as it arrives.
+- `user/fetch/` (`alaya-fetch`): names, TCP and redirects over any
+  network that implements its `Sockets` trait, and a publisher's
+  release (`<base>/stable`, `<base>/<version>/manifest.json`,
+  `<base>/<version>/<platform>/<file>`) checked by size and SHA-256 as it
+  arrives.
+
+The Linux world uses them to download programs into Linux home
+(`user/programs/src/bin/linux/install.rs`, request `lx::INSTALL`).
+Claude Code's source is Anthropic's own release bucket; the boot tests
+use the test publisher instead, whose certificate (`tls/testdata`) only
+those tests trust. It serves the test machine's own build of the Linux
+test program `hello` under `/releases` (the file through a redirect) and
+the same with a wrong fingerprint under `/broken`. Check 147: the world
+downloads it, keeps it in Linux home and runs it (it must print what
+`/bin/hello` prints), and refuses the broken release.
+
+Not yet: other cipher suites and ECDSA certificates, session
+resumption, a real source of randomness (the world's own generator for
+now), and downloads that let the Linux world go on with other work
+while they run.

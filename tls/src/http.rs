@@ -21,7 +21,7 @@ pub struct Answer {
 
 /// Read until the head of the answer ends; what came after it stays.
 fn head<T: Transport>(c: &mut Conn<T>, rest: &mut Vec<u8>) -> Result<Vec<u8>, Error> {
-    let mut buf = [0u8; 4096];
+    let mut buf = alloc::vec![0u8; 4096];
     loop {
         if let Some(end) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
             let h: Vec<u8> = rest.drain(..end + 4).collect();
@@ -40,7 +40,7 @@ fn head<T: Transport>(c: &mut Conn<T>, rest: &mut Vec<u8>) -> Result<Vec<u8>, Er
 
 /// More body bytes into `rest`; false at the end of the connection.
 fn more<T: Transport>(c: &mut Conn<T>, rest: &mut Vec<u8>) -> Result<bool, Error> {
-    let mut buf = [0u8; 16384];
+    let mut buf = alloc::vec![0u8; 16384];
     let n = c.read(&mut buf)?;
     rest.extend_from_slice(&buf[..n]);
     Ok(n > 0)
@@ -74,6 +74,13 @@ pub fn get<T: Transport>(
     let mut answer = Answer {
         status,
         ..Answer::default()
+    };
+    // A redirect's body is not the file: it is read and dropped.
+    let mut drop_it = |_: &[u8]| Ok(());
+    let sink: &mut dyn FnMut(&[u8]) -> Result<(), Error> = if (300..400).contains(&status) {
+        &mut drop_it
+    } else {
+        sink
     };
     let mut length: Option<u64> = None;
     let mut chunked = false;
