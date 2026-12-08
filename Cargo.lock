@@ -82,6 +82,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "alaya-tls"
+version = "0.0.1"
+dependencies = [
+ "alaya-crypto",
+]
+
+[[package]]
 name = "alaya-ui"
 version = "0.0.1"
 

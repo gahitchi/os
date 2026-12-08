@@ -204,6 +204,24 @@ impl Sha512 {
     }
 }
 
+/// SHA-384 (SHA-512 with its own start, cut to 48 bytes): some
+/// certificates are signed over it.
+pub fn sha384(data: &[u8]) -> [u8; 48] {
+    let mut s = Sha512::new();
+    s.h = [
+        0xcbbb9d5dc1059ed8,
+        0x629a292a367cd507,
+        0x9159015a3070dd17,
+        0x152fecd8f70e5939,
+        0x67332667ffc00b31,
+        0x8eb44a8768581511,
+        0xdb0c2e0d64f98fa7,
+        0x47b5481dbefa4fa4,
+    ];
+    s.update(data);
+    s.finish()[..48].try_into().unwrap()
+}
+
 pub fn sha512(data: &[u8]) -> [u8; 64] {
     let mut s = Sha512::new();
     s.update(data);
@@ -686,6 +704,65 @@ pub fn verify(public: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
     p.encode() == r
 }
 
+/// X25519 (RFC 7748): the Diffie-Hellman function on the same curve, for
+/// secure connections (TLS 1.3, milestone 8b, step 5d). `k` is a secret
+/// scalar, `u` a public point; [`X25519_BASE`] gives the public key.
+/// The ladder swaps without branching on secret bits.
+pub fn x25519(k: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
+    let mut k = *k;
+    k[0] &= 248;
+    k[31] &= 127;
+    k[31] |= 64;
+    let mut ub = *u;
+    ub[31] &= 127;
+    let x1 = Fe::from_bytes(&ub);
+    let (mut x2, mut z2, mut x3, mut z3) = (ONE, ZERO, x1, ONE);
+    let mut swap = 0u64;
+    const A24: Fe = Fe([121665, 0, 0, 0, 0]);
+    for t in (0..255).rev() {
+        let bit = u64::from((k[t / 8] >> (t % 8)) & 1);
+        swap ^= bit;
+        Fe::cswap(&mut x2, &mut x3, swap);
+        Fe::cswap(&mut z2, &mut z3, swap);
+        swap = bit;
+        let a = x2.add(z2);
+        let aa = a.sq();
+        let b = x2.sub(z2);
+        let bb = b.sq();
+        let e = aa.sub(bb);
+        let c = x3.add(z3);
+        let d = x3.sub(z3);
+        let da = d.mul(a);
+        let cb = c.mul(b);
+        x3 = da.add(cb).sq();
+        z3 = x1.mul(da.sub(cb).sq());
+        x2 = aa.mul(bb);
+        z2 = e.mul(aa.add(A24.mul(e)));
+    }
+    Fe::cswap(&mut x2, &mut x3, swap);
+    Fe::cswap(&mut z2, &mut z3, swap);
+    x2.mul(z2.invert()).to_bytes()
+}
+
+/// The base point of X25519 (u = 9).
+pub const X25519_BASE: [u8; 32] = {
+    let mut b = [0u8; 32];
+    b[0] = 9;
+    b
+};
+
+impl Fe {
+    /// Swap `a` and `b` if `swap` is 1, in the same time either way.
+    fn cswap(a: &mut Fe, b: &mut Fe, swap: u64) {
+        let m = swap.wrapping_neg();
+        for i in 0..5 {
+            let t = m & (a.0[i] ^ b.0[i]);
+            a.0[i] ^= t;
+            b.0[i] ^= t;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,5 +857,35 @@ mod tests {
         let mut big = sig;
         big[32..].copy_from_slice(&[0xff; 32]);
         assert!(!verify(&pk, msg, &big));
+    }
+
+    #[test]
+    fn sha384_known_answer() {
+        assert_eq!(
+            sha384(b"abc")[..8],
+            [0xcb, 0x00, 0x75, 0x3f, 0x45, 0xa3, 0x5e, 0x8b]
+        );
+    }
+
+    #[test]
+    fn x25519_rfc7748() {
+        let k = hex::<32>("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+        let u = hex::<32>("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+        assert_eq!(
+            x25519(&k, &u),
+            hex::<32>("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+        );
+        // Alice and Bob agree.
+        let a = hex::<32>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let b = hex::<32>("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        let ap = x25519(&a, &X25519_BASE);
+        assert_eq!(
+            ap,
+            hex::<32>("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        );
+        let bp = x25519(&b, &X25519_BASE);
+        let shared = hex::<32>("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        assert_eq!(x25519(&a, &bp), shared);
+        assert_eq!(x25519(&b, &ap), shared);
     }
 }
