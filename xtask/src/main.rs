@@ -755,6 +755,16 @@ const NET_ARGS: [&str; 4] = [
     "virtio-net-pci,netdev=net0,disable-legacy=on,iommu_platform=on,romfile=",
 ];
 
+/// [`NET_ARGS`], or nothing when `ALAYA_NO_NET` is set (a machine with no
+/// network card, like a phone's QEMU without user networking).
+fn net_args() -> &'static [&'static str] {
+    if std::env::var_os("ALAYA_NO_NET").is_some() {
+        &[]
+    } else {
+        &NET_ARGS
+    }
+}
+
 const SEAT_DEVICES: [&str; 3] = [
     "virtio-gpu-pci,id=gpu0,disable-legacy=on,iommu_platform=on,xres=1280,yres=800,max_outputs=2",
     "virtio-keyboard-pci,id=kbd0,disable-legacy=on,iommu_platform=on",
@@ -794,7 +804,7 @@ fn qemu(image: &Path, opts: &Options, serial: &str) -> Result<Command, String> {
         "virtio-blk-pci,drive=disk0,disable-legacy=on,iommu_platform=on",
     ])
     .args(SEAT_DEVICES.iter().flat_map(|d| ["-device", d]))
-    .args(NET_ARGS)
+    .args(net_args())
     .args(stick_args(opts)?)
     .arg("-cdrom")
     .arg(image);
@@ -862,7 +872,7 @@ fn qemu_arm(image: &Path, opts: &Options, serial: &str) -> Result<Command, Strin
         ))
         .args(["-device", "virtio-scsi-pci,id=scsi0"])
         .args(["-device", "scsi-cd,drive=cd0,bus=scsi0.0,bootindex=0"])
-        .args(NET_ARGS)
+        .args(net_args())
         .args(stick_args(opts)?);
     let firmware = aavmf()?;
     // Firmware images built for flash must be padded to 64 MiB; the plain
@@ -1237,8 +1247,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
 const LINUX_OUT_MARKER: &str = "linux: ";
 
 /// Linux test programs that talk to the test internet by its names
-/// (milestone 8b, step 4b): not run here.
-const ONLY_IN_ALAYA: [&str; 1] = ["net"];
+/// (milestone 8b, step 4b) or to the fake internet of a trial (step 4e):
+/// not run here.
+const ONLY_IN_ALAYA: [&str; 2] = ["net", "sends"];
 
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];

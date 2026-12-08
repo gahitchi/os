@@ -551,3 +551,44 @@ fn connections_in_history(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         "every connection is written in the person's history: which program, where and under which name, and how many bytes each way",
     );
 }
+
+/// What the Linux program `sends` would send, as its trial with a fake
+/// internet says it (`user/linux/tests/sends.c`).
+const SENDS_SAYS: &str = "connects to updates.example.com port 443 (TCP; a secure connection to updates.example.com): sends 80 bytes\n\
+sends to 203.0.113.5 port 9999 (UDP): 12 bytes\n\
+looks up updates.example.com\n\
+its file mentions telemetry.example.net (a guess: not seen in the trial)\n";
+
+/// Check 143 (decision 184): "what this app sends". A Linux program runs
+/// in a trial with a fake internet: its names, connections and bytes are
+/// seen, the secure connection's server is named, the web address its
+/// file mentions is a guess, and nothing reaches the network or the
+/// history.
+pub(crate) fn what_it_sends(pass: &mut dyn FnMut(&str)) {
+    let m = alaya_sys::ipc_call(
+        crate::m8f::world_ep(),
+        &Msg::new(
+            alaya_programs::linux::TRIAL,
+            &[alaya_programs::linux::SENDS],
+        ),
+        Caps::default(),
+    )
+    .expect("the Linux world");
+    let w = m.words;
+    assert!(
+        m.label() == alaya_programs::linux::DONE
+            && w[0] == 0
+            && w[1] == SENDS_SAYS.len() as u64
+            && w[2] == fnv(SENDS_SAYS.as_bytes())
+            && (w[3], w[4]) == (2, 1),
+        "the trial of sends said something else ({} {} {} {} {}; see its lines above)",
+        m.label(),
+        w[0],
+        w[1],
+        w[3],
+        w[4]
+    );
+    pass(
+        "what an app sends: a Linux program's trial with a fake internet names where it connects (a secure one too), what it sends and looks up, and what its file mentions",
+    );
+}

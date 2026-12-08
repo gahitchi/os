@@ -38,6 +38,7 @@ mod signals;
 #[allow(dead_code)]
 #[path = "../../../../apps/src/store.rs"]
 mod store;
+mod trial;
 mod tty;
 mod window;
 
@@ -305,6 +306,8 @@ struct Job {
     leftovers: u64,
     code: Option<u64>,
     sources: u64,
+    /// A trial with a fake internet ("what this app sends", decision 184).
+    trial: bool,
 }
 
 pub struct World {
@@ -327,6 +330,8 @@ pub struct World {
     /// The time of day the network gave: (ms since 1970, at ms since
     /// boot, asked at ms since boot).
     realtime: Option<(u64, u64, u64)>,
+    /// The fake internet of trials (decision 184).
+    fake: core::cell::RefCell<trial::Fake>,
     /// Free reply objects.
     pool: Vec<u64>,
     /// Memory pieces of ended processes, empty and ready again.
@@ -928,6 +933,7 @@ impl World {
             leftovers: 0,
             code: None,
             sources: 0,
+            trial: false,
         });
         let started = (|| {
             let (ut, space) = self.new_memory()?;
@@ -1094,6 +1100,28 @@ impl World {
             self.session_ended(j, code);
             return;
         };
+        if job.trial {
+            let (text, places, guesses) = self.fake.borrow_mut().end(j);
+            for line in text.lines() {
+                say!("{} would: {line}", job.name);
+            }
+            let _ = alaya_sys::reply(
+                asker,
+                &Msg::new(
+                    lx::DONE,
+                    &[
+                        code,
+                        text.len() as u64,
+                        fnv(0xcbf2_9ce4_8422_2325, text.as_bytes()),
+                        places,
+                        guesses,
+                        0,
+                    ],
+                ),
+            );
+            self.pool.push(asker);
+            return;
+        }
         let _ = alaya_sys::reply(
             asker,
             &Msg::new(
@@ -1307,6 +1335,7 @@ fn main(info: &'static StartInfo) -> ! {
         home: None,
         net: None,
         realtime: None,
+        fake: core::cell::RefCell::new(trial::Fake::default()),
         pool: Vec::new(),
         pieces: Vec::new(),
         next_pid: FIRST_PID,
@@ -1322,6 +1351,7 @@ fn main(info: &'static StartInfo) -> ! {
     let net = g + lx::G_NET;
     if alaya_sys::inspect(at(net)).is_ok_and(|i| i.is(Kind::Endpoint)) {
         w.net = Some(net::Net::new(net));
+        net::HAVE_XFER.store(true, core::sync::atomic::Ordering::Relaxed);
     }
     let mut rep = w.new_rep();
     say!("the Linux world is ready ({MACHINE})");
@@ -1343,7 +1373,7 @@ fn main(info: &'static StartInfo) -> ! {
             // Alaya asks: run a Linux program and answer when it ends.
             let test = files::TESTS
                 .get(m.words[0] as usize)
-                .filter(|t| label == lx::RUN && !t.image.is_empty());
+                .filter(|t| (label == lx::RUN || label == lx::TRIAL) && !t.image.is_empty());
             let Some(test) = test else {
                 let _ = alaya_sys::reply(rep, &Msg::new(lx::BAD, &[]));
                 continue;
@@ -1351,7 +1381,13 @@ fn main(info: &'static StartInfo) -> ! {
             match w.start_job(test.name, rep) {
                 // The answer waits for the end: this reply object stays
                 // with the asker.
-                Ok(_) => rep = w.new_rep(),
+                Ok(j) => {
+                    if label == lx::TRIAL {
+                        w.jobs[j].as_mut().unwrap().trial = true;
+                        w.fake.borrow_mut().begin(j, test.image);
+                    }
+                    rep = w.new_rep();
+                }
                 Err(Error::NoMemory) => {
                     let _ = alaya_sys::reply(rep, &Msg::new(lx::BUSY, &[]));
                 }

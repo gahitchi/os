@@ -1630,6 +1630,13 @@ pub mod linux {
     pub const DONE: u64 = 2;
     pub const BAD: u64 = 3;
     pub const BUSY: u64 = 4;
+    /// "What this app sends" (decision 184): run Linux test program word
+    /// 0 in a trial with a fake internet (nothing leaves the machine) and
+    /// look at its file. [`DONE`] words = exit code, the summary's length
+    /// in bytes and its hash (FNV-1a; the world prints it as "NAME would:
+    /// ..." lines), places it sent to, and web addresses its file
+    /// mentions that the trial did not see.
+    pub const TRIAL: u64 = 5;
     /// The Linux test programs (`user/linux/tests`).
     pub const HELLO: u64 = 0;
     pub const SANDBOX: u64 = 1;
@@ -1653,6 +1660,10 @@ pub mod linux {
     /// 8b, step 4b; not in the two-world check: only Alaya's test
     /// network knows the name).
     pub const NET: u64 = 10;
+    /// Looks up a name, starts a secure connection and sends a datagram,
+    /// for the trial with a fake internet (milestone 8b, step 4e; run by
+    /// [`TRIAL`] only).
+    pub const SENDS: u64 = 11;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

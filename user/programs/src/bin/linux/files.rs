@@ -31,9 +31,9 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 11] = tests!(
+pub const TESTS: [Test; 12] = tests!(
     "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask",
-    "net"
+    "net", "sends"
 );
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from

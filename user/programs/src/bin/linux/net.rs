@@ -13,6 +13,8 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use alaya_programs::net as n;
 use alaya_sys::{Caps, Msg};
@@ -68,6 +70,8 @@ pub struct Socket {
     who: String,
     /// The last place an unconnected datagram went, for the history.
     sent_to: Option<(u32, u16)>,
+    /// Made in a trial (job), on the fake internet (decision 184).
+    trial: Option<usize>,
 }
 
 pub struct Net {
@@ -77,9 +81,26 @@ pub struct Net {
     names: BTreeMap<u32, String>,
 }
 
-fn xfer() -> &'static mut [u8] {
-    // SAFETY: Alaya maps the Linux world's transfer pages here for good.
-    unsafe { core::slice::from_raw_parts_mut(n::CLIENT_XFER as *mut u8, n::XFER_BYTES) }
+/// Alaya mapped the transfer pages of the world's network channel.
+pub static HAVE_XFER: AtomicBool = AtomicBool::new(false);
+
+/// Room for a trial's fake internet when there is no network (and so no
+/// transfer pages).
+struct Spare(UnsafeCell<[u8; n::XFER_BYTES]>);
+// SAFETY: the world handles one request at a time.
+unsafe impl Sync for Spare {}
+static SPARE: Spare = Spare(UnsafeCell::new([0; n::XFER_BYTES]));
+
+/// The transfer pages calls to the network (or a trial's fake internet)
+/// pass their bytes in.
+pub fn xfer() -> &'static mut [u8] {
+    if HAVE_XFER.load(Ordering::Relaxed) {
+        // SAFETY: Alaya maps the Linux world's transfer pages here for good.
+        unsafe { core::slice::from_raw_parts_mut(n::CLIENT_XFER as *mut u8, n::XFER_BYTES) }
+    } else {
+        // SAFETY: one request at a time, and no slice outlives it.
+        unsafe { &mut *SPARE.0.get() }
+    }
 }
 
 impl Net {
@@ -155,9 +176,38 @@ impl World {
         }
     }
 
+    /// The trial process `p` runs in, if it does.
+    fn trial_of(&self, p: usize) -> Option<usize> {
+        let j = self.proc(p).job;
+        self.jobs[j].as_ref().filter(|job| job.trial).map(|_| j)
+    }
+
+    /// A network call: to the fake internet in a trial (`trial`, for a
+    /// new socket) or on a fake socket, else to Alaya's network.
+    fn nask(&self, trial: Option<usize>, label: u64, w: &[u64]) -> (u64, [u64; 6]) {
+        let fake_sock = matches!(
+            label,
+            n::SEND | n::RECV | n::STATUS | n::CLOSE | n::SHUTDOWN | n::COUNTS
+        ) && w.first().is_some_and(|id| id & crate::trial::FAKE != 0);
+        if trial.is_some() || fake_sock {
+            return self.fake.borrow_mut().ask(trial, label, w);
+        }
+        match &self.net {
+            Some(net) => net.ask(label, w),
+            None => (n::NOT_UP, [0; 6]),
+        }
+    }
+
+    /// The names server questions to 127.0.0.53 go to.
+    fn names_server(&self, trial: Option<usize>) -> (u32, u16) {
+        match (&self.net, trial) {
+            (Some(net), None) => net.names(),
+            _ => crate::trial::NAMES,
+        }
+    }
+
     fn status(&self, id: u64) -> Option<Status> {
-        let net = self.net.as_ref()?;
-        let (r, w) = net.ask(n::STATUS, &[id]);
+        let (r, w) = self.nask(None, n::STATUS, &[id]);
         (r == n::OK).then_some(Status {
             state: w[0],
             waiting: w[1],
@@ -176,7 +226,8 @@ impl World {
             SOCK_DGRAM => false,
             _ => return -e::EINVAL,
         };
-        if self.net.is_none() {
+        let trial = self.trial_of(p);
+        if self.net.is_none() && trial.is_none() {
             return -EAFNOSUPPORT;
         }
         let who = self.proc(p).name.clone();
@@ -189,6 +240,7 @@ impl World {
             pending: 0,
             who,
             sent_to: None,
+            trial,
         });
         let o = self
             .files
@@ -202,8 +254,11 @@ impl World {
         if let Some(id) = s.id {
             return Ok(id);
         }
-        let net = self.net.as_ref().ok_or(-ENETDOWN)?;
-        let (r, w) = net.ask(n::OPEN, &[n::UDP, 0, 0, u64::from(port)]);
+        let trial = s.trial;
+        if self.net.is_none() && trial.is_none() {
+            return Err(-ENETDOWN);
+        }
+        let (r, w) = self.nask(trial, n::OPEN, &[n::UDP, 0, 0, u64::from(port)]);
         match r {
             n::OK => {}
             n::NOT_UP => return Err(-ENETDOWN),
@@ -239,7 +294,7 @@ impl World {
         };
         let nonblock = self.files.open[&o].nonblock;
         let (_, s) = self.sock_of(p, fd).unwrap();
-        let stream = s.stream;
+        let (stream, trial) = (s.stream, s.trial);
         if let (true, Some(id)) = (stream, s.id) {
             let waiting = s.connecting;
             let Some(st) = self.status(id) else {
@@ -275,8 +330,7 @@ impl World {
         if ip >> 24 == 127 {
             return Ans::Now(-ECONNREFUSED);
         }
-        let net = self.net.as_ref().unwrap();
-        let (r, w) = net.ask(n::OPEN, &[n::TCP, u64::from(ip), u64::from(port), 0]);
+        let (r, w) = self.nask(trial, n::OPEN, &[n::TCP, u64::from(ip), u64::from(port), 0]);
         if r != n::OK {
             return Ans::Now(if r == n::NOT_UP {
                 -ENETUNREACH
@@ -336,7 +390,7 @@ impl World {
             }
             let k = data.len().min(n::XFER_BYTES);
             xfer()[..k].copy_from_slice(&data[..k]);
-            let (_, w) = self.net.as_ref().unwrap().ask(n::SEND, &[id, k as u64]);
+            let (_, w) = self.nask(None, n::SEND, &[id, k as u64]);
             return match w[0] {
                 0 if nonblock => Ans::Now(-e::EAGAIN),
                 0 => Ans::Wait(Block::Retry),
@@ -353,18 +407,20 @@ impl World {
             Ok(id) => id,
             Err(x) => return Ans::Now(x),
         };
+        let mut trial = None;
         if let Ok((_, s)) = self.sock_of(p, fd) {
             s.sent_to = Some(dest);
+            trial = s.trial;
         }
-        let net = self.net.as_ref().unwrap();
         if dest == STUB {
-            dest = net.names();
+            dest = self.names_server(trial);
         } else if dest.0 >> 24 == 127 {
             // Nothing answers inside the world yet: the datagram is lost.
             return Ans::Now(data.len() as i64);
         }
         xfer()[..data.len()].copy_from_slice(data);
-        let (r, _) = net.ask(
+        let (r, _) = self.nask(
+            None,
             n::SEND,
             &[id, data.len() as u64, u64::from(dest.0), u64::from(dest.1)],
         );
@@ -389,7 +445,7 @@ impl World {
         };
         let nonblock = self.files.open[&o].nonblock || flags & MSG_DONTWAIT != 0;
         let (_, s) = self.sock_of(p, fd).unwrap();
-        let (stream, peer) = (s.stream, s.peer);
+        let (stream, peer, trial) = (s.stream, s.peer, s.trial);
         let wait = || {
             if nonblock {
                 Ans::Now(-e::EAGAIN)
@@ -410,18 +466,19 @@ impl World {
                 _ => (Ans::Now(0), None),
             };
         }
-        let net = self.net.as_ref().unwrap();
-        let (_, w) = net.ask(n::RECV, &[id, dst.len().min(n::XFER_BYTES) as u64]);
+        let (_, w) = self.nask(None, n::RECV, &[id, dst.len().min(n::XFER_BYTES) as u64]);
         let k = (w[0] as usize).min(dst.len());
         dst[..k].copy_from_slice(&xfer()[..k]);
         if stream {
             return (Ans::Now(k as i64), peer);
         }
         let mut from = (w[1] as u32, w[2] as u16);
-        if from == net.names() {
+        if from == self.names_server(trial) {
             from = STUB;
-            let answer = Vec::from(&dst[..k]);
-            self.note_names(&answer);
+            if trial.is_none() {
+                let answer = Vec::from(&dst[..k]);
+                self.note_names(&answer);
+            }
         }
         (Ans::Now(k as i64), Some(from))
     }
@@ -545,7 +602,7 @@ impl World {
             return -ENOTCONN;
         };
         if how >= 1 {
-            self.net.as_ref().unwrap().ask(n::SHUTDOWN, &[id, 1]);
+            self.nask(None, n::SHUTDOWN, &[id, 1]);
         }
         0
     }
@@ -556,17 +613,14 @@ impl World {
             Ok(x) => x,
             Err(x) => return x,
         };
-        let (port, them) = (s.port, s.peer);
+        let (port, them, trial) = (s.port, s.peer, s.trial);
         let (ip, port) = if peer {
             match them {
                 Some(x) => x,
                 None => return -ENOTCONN,
             }
         } else {
-            let me = self
-                .net
-                .as_ref()
-                .map_or(0, |net| net.ask(n::INFO, &[]).1[0] as u32);
+            let me = self.nask(trial, n::INFO, &[]).1[0] as u32;
             (me, port)
         };
         self.put_addr(p, at, len_at, ip, port);
@@ -681,11 +735,14 @@ impl World {
     /// and write each connection in the person's history (decision 183).
     pub fn close_sockets(&mut self) {
         let gone: Vec<Socket> = core::mem::take(&mut self.files.closed_sockets);
-        let Some(net) = &self.net else { return };
         for s in gone {
             let Some(id) = s.id else { continue };
-            let (r, w) = net.ask(n::COUNTS, &[id]);
-            net.ask(n::CLOSE, &[id]);
+            let (r, w) = self.nask(None, n::COUNTS, &[id]);
+            self.nask(None, n::CLOSE, &[id]);
+            // A trial's connections are its summary, not the history.
+            let Some(net) = self.net.as_ref().filter(|_| s.trial.is_none()) else {
+                continue;
+            };
             let Some((ip, port)) = s.peer.or(s.sent_to) else {
                 continue;
             };
