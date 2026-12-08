@@ -22,6 +22,8 @@ use alloc::vec::Vec;
 
 use alaya_programs::net as n;
 
+use crate::net::xfer;
+
 /// Fake sockets carry this bit, so calls on them never reach the network.
 pub const FAKE: u64 = 1 << 40;
 /// The fake names server.
@@ -65,12 +67,6 @@ pub struct Fake {
     /// Made-up addresses, by name, and their names.
     names: Vec<String>,
     reports: BTreeMap<usize, Report>,
-}
-
-fn xfer() -> &'static mut [u8] {
-    // SAFETY: the same transfer pages the real network uses; the world
-    // handles one request at a time.
-    unsafe { core::slice::from_raw_parts_mut(n::CLIENT_XFER as *mut u8, n::XFER_BYTES) }
 }
 
 impl Fake {

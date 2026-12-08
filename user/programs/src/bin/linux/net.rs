@@ -13,6 +13,8 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use alaya_programs::net as n;
 use alaya_sys::{Caps, Msg};
@@ -79,9 +81,26 @@ pub struct Net {
     names: BTreeMap<u32, String>,
 }
 
-fn xfer() -> &'static mut [u8] {
-    // SAFETY: Alaya maps the Linux world's transfer pages here for good.
-    unsafe { core::slice::from_raw_parts_mut(n::CLIENT_XFER as *mut u8, n::XFER_BYTES) }
+/// Alaya mapped the transfer pages of the world's network channel.
+pub static HAVE_XFER: AtomicBool = AtomicBool::new(false);
+
+/// Room for a trial's fake internet when there is no network (and so no
+/// transfer pages).
+struct Spare(UnsafeCell<[u8; n::XFER_BYTES]>);
+// SAFETY: the world handles one request at a time.
+unsafe impl Sync for Spare {}
+static SPARE: Spare = Spare(UnsafeCell::new([0; n::XFER_BYTES]));
+
+/// The transfer pages calls to the network (or a trial's fake internet)
+/// pass their bytes in.
+pub fn xfer() -> &'static mut [u8] {
+    if HAVE_XFER.load(Ordering::Relaxed) {
+        // SAFETY: Alaya maps the Linux world's transfer pages here for good.
+        unsafe { core::slice::from_raw_parts_mut(n::CLIENT_XFER as *mut u8, n::XFER_BYTES) }
+    } else {
+        // SAFETY: one request at a time, and no slice outlives it.
+        unsafe { &mut *SPARE.0.get() }
+    }
 }
 
 impl Net {

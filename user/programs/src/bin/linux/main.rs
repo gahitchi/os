@@ -1351,6 +1351,7 @@ fn main(info: &'static StartInfo) -> ! {
     let net = g + lx::G_NET;
     if alaya_sys::inspect(at(net)).is_ok_and(|i| i.is(Kind::Endpoint)) {
         w.net = Some(net::Net::new(net));
+        net::HAVE_XFER.store(true, core::sync::atomic::Ordering::Relaxed);
     }
     let mut rep = w.new_rep();
     say!("the Linux world is ready ({MACHINE})");
