@@ -117,6 +117,21 @@ pub struct Answered {
     pub value: i64,
 }
 
+/// A connection in the person's history (see `fs::CONNECTIONS`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connected {
+    pub cn: u64,
+    pub time: u64,
+    pub app: u64,
+    pub ip: u32,
+    pub port: u16,
+    pub kind: u8,
+    pub sent: u64,
+    pub got: u64,
+    pub who: String,
+    pub name: String,
+}
+
 /// A question from Alaya's fixed list, in words ("the total of column
 /// 2").
 pub fn question_words(q: u64) -> String {
@@ -699,6 +714,68 @@ impl Store {
                     file: w(3),
                     question: w(4),
                     value: w(5) as i64,
+                }
+            })
+            .collect())
+    }
+
+    /// Write a connection this app made in the person's history: which
+    /// program (8 bytes kept), the name it looked up (32 bytes kept).
+    #[allow(clippy::too_many_arguments)]
+    pub fn connected(
+        &self,
+        ip: u32,
+        port: u16,
+        kind: u8,
+        sent: u64,
+        got: u64,
+        who: &str,
+        name: &str,
+    ) -> Result<(), Status> {
+        let b = xfer();
+        b[..40].fill(0);
+        let w = who.as_bytes();
+        b[..w.len().min(8)].copy_from_slice(&w[..w.len().min(8)]);
+        let n = name.as_bytes();
+        b[8..8 + n.len().min(32)].copy_from_slice(&n[..n.len().min(32)]);
+        self.call(
+            fs::CONNECTED,
+            &[
+                u64::from(ip),
+                u64::from(port) | u64::from(kind) << 16,
+                sent,
+                got,
+            ],
+        )
+        .map(|_| ())
+    }
+
+    /// Connections in the person's history, newest first (Alaya's own
+    /// programs only).
+    pub fn connections(&self, before: u64, max: u64) -> Result<Vec<Connected>, Status> {
+        let n = self.call(fs::CONNECTIONS, &[before, max])?[1] as usize;
+        let b = xfer();
+        let text = |x: &[u8]| {
+            let end = x.iter().position(|&c| c == 0).unwrap_or(x.len());
+            String::from_utf8_lossy(&x[..end]).into_owned()
+        };
+        Ok((0..n)
+            .map(|i| {
+                let o = fs::CONNECTION_BYTES * i;
+                let w =
+                    |k: usize| u64::from_le_bytes(b[o + 8 * k..o + 8 * k + 8].try_into().unwrap());
+                let a = w(3);
+                Connected {
+                    cn: w(0),
+                    time: w(1),
+                    app: w(2),
+                    ip: a as u32,
+                    port: (a >> 32) as u16,
+                    kind: (a >> 48) as u8,
+                    sent: w(4),
+                    got: w(5),
+                    who: text(&b[o + 48..o + 56]),
+                    name: text(&b[o + 56..o + 88]),
                 }
             })
             .collect())

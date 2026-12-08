@@ -70,6 +70,9 @@ struct Sock {
     what: What,
     /// The caller closed it; it goes once TCP is done.
     closed: bool,
+    /// Bytes the caller sent and received on it.
+    sent: u64,
+    got: u64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -753,6 +756,27 @@ impl Net {
     }
 
     fn call(&mut self, channel: u64, label: u64, w: [u64; 6], now: u64) -> [u64; 6] {
+        if label == n::COUNTS {
+            return match self.sock(channel, w[0]) {
+                Some(s) => [n::OK, s.sent, s.got, 0, 0, 0],
+                None => [n::NO_SOCKET, 0, 0, 0, 0, 0],
+            };
+        }
+        let r = self.answer(channel, label, w, now);
+        if r[0] == n::OK
+            && (label == n::SEND || label == n::RECV)
+            && let Some(s) = self.socks.get_mut(w[0] as usize).and_then(|s| s.as_mut())
+        {
+            if label == n::SEND {
+                s.sent += r[1];
+            } else {
+                s.got += r[1];
+            }
+        }
+        r
+    }
+
+    fn answer(&mut self, channel: u64, label: u64, w: [u64; 6], now: u64) -> [u64; 6] {
         let up = self.dhcp == Dhcp::Bound;
         match label {
             n::INFO => [
@@ -813,6 +837,8 @@ impl Net {
                     rport,
                     what,
                     closed: false,
+                    sent: 0,
+                    got: 0,
                 });
                 if ping {
                     self.send_ping(rip, lport, now);
