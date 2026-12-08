@@ -71,6 +71,17 @@ int main(void)
     madvise(b, 8192, MADV_DONTNEED);
     printf("after giving it back: %s\n", b[0] == 0 && b[4096] == 0 ? "zeros" : "old bytes");
 
+    /* Spread out: one page in each of 400 places 2 MiB apart, so its
+       page tables outgrow what a process starts with (step 5e). */
+    unsigned long spread = 0, want = 0;
+    for (size_t i = 0; i < 400; i++) {
+        b[i * 2 * 1024 * 1024 + 4096] = (char)(i + 1);
+        want += (unsigned char)(i + 1);
+    }
+    for (size_t i = 0; i < 400; i++)
+        spread += (unsigned char)b[i * 2 * 1024 * 1024 + 4096];
+    printf("400 pages 2 MiB apart: %s\n", spread == want ? "all kept" : "lost");
+
     /* Closed again, and unmapped. */
     mprotect(r, 65536, PROT_NONE);
     printf("closing a part again: %s\n", touch_in_child(r));

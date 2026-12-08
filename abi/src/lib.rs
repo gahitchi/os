@@ -692,4 +692,9 @@ pub mod boot_flags {
     /// desktop checks do not type for themselves; the person sets up and
     /// logs in.
     pub const DESK: u64 = 1 << 3;
+    /// `claude-code` (GitHub's test machine only): after the checks, the
+    /// Linux world downloads Claude Code from Anthropic over the real
+    /// internet and starts it (milestone 8b, step 5e). Never in a
+    /// published image.
+    pub const CLAUDE_CODE: u64 = 1 << 4;
 }

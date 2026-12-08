@@ -26,7 +26,7 @@ use alaya_cap::{self as cap, INTERNAL, Memory, SlotRef};
 use crate::arch::paging as pte;
 use crate::caps::Phys;
 use crate::mm::paging::attr;
-use crate::obj::{self, SPACE_META, internal, space_meta};
+use crate::obj::{self, internal, space_meta};
 use crate::syscall::USER_END;
 use crate::{mm, percpu};
 
@@ -106,11 +106,15 @@ fn resolve(k: &crate::sched::Sys, stamp: u64) -> Option<u64> {
 }
 
 /// `SPACE_ASSIGN`: move the untyped in `pool` into the address space and
-/// set it up.
+/// set it up. Later calls give it more memory for page tables (up to
+/// [`obj::MORE_POOLS`] more), as a program spreads out.
 pub fn assign(m: &mut Phys, space: u64, pool: SlotRef) -> Result<(), Error> {
     let meta = space_meta(space);
-    if !meta.pool.cap.is_empty() {
-        return Err(Error::SlotInUse);
+    let free = (0..=obj::MORE_POOLS)
+        .find(|&i| m.read(obj::pool_slot(space, i)).cap.is_empty())
+        .ok_or(Error::SlotInUse)?;
+    if free > 0 && meta.id == 0 {
+        return Err(Error::InvalidArgument);
     }
     let s = m.read(pool);
     if !s.cap.is(Kind::Untyped) {
@@ -140,7 +144,7 @@ pub fn assign(m: &mut Phys, space: u64, pool: SlotRef) -> Result<(), Error> {
             table(space)[pte::KERNEL_HALF..].copy_from_slice(&kernel[pte::KERNEL_HALF..]);
         }
     }
-    let dst = space + SPACE_META;
+    let dst = obj::pool_slot(space, free);
     cap::move_cap(m, pool, dst)?;
     let mut d = m.read(dst);
     d.cap.flags |= INTERNAL;
@@ -149,17 +153,13 @@ pub fn assign(m: &mut Phys, space: u64, pool: SlotRef) -> Result<(), Error> {
     Ok(())
 }
 
-/// Take one zeroed page from the pool for a page table.
+/// Take one zeroed page from the pools for a page table.
 fn take_table(m: &mut Phys, space: u64) -> Option<u64> {
-    let dst = space + SPACE_META;
-    let mut s = m.read(dst);
-    if !s.cap.is(Kind::Untyped) {
-        return None;
-    }
-    let size = 1u64 << s.cap.size_bits;
-    if s.cap.a + 4096 > size {
-        return None;
-    }
+    let (dst, mut s) = (0..=obj::MORE_POOLS).find_map(|i| {
+        let dst = obj::pool_slot(space, i);
+        let s = m.read(dst);
+        (s.cap.is(Kind::Untyped) && s.cap.a + 4096 <= 1u64 << s.cap.size_bits).then_some((dst, s))
+    })?;
     let phys = s.cap.object + s.cap.a;
     m.zero(phys, 4096);
     s.cap.a += 4096;
@@ -303,9 +303,11 @@ pub fn finalise(m: &mut Phys, g: &mut cap::Globals, space: u64) -> bool {
             }
         }
     }
-    let pool = space + SPACE_META;
-    if m.read(pool).cap.is_live() && !cap::delete_any(m, g, pool) {
-        return false;
+    for i in (0..=obj::MORE_POOLS).rev() {
+        let pool = obj::pool_slot(space, i);
+        if m.read(pool).cap.is_live() && !cap::delete_any(m, g, pool) {
+            return false;
+        }
     }
     let meta = space_meta(space);
     if meta.id != 0 {

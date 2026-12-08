@@ -28,6 +28,9 @@ pub struct Source {
     pub folder: &'static str,
     /// The test internet's root, or Alaya's own roots.
     pub test_root: bool,
+    /// Its arguments and extra environment when Alaya runs it.
+    pub args: &'static [&'static str],
+    pub env: &'static [&'static str],
 }
 
 pub const SOURCES: [Source; 3] = [
@@ -38,6 +41,14 @@ pub const SOURCES: [Source; 3] = [
         file: "claude",
         folder: "/home/.local/share/claude/versions",
         test_root: false,
+        args: &["--version"],
+        // No updates of its own and nothing it need not send: Alaya
+        // fetches new versions (decision 185).
+        env: &[
+            "DISABLE_AUTOUPDATER=1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+            "TERM=dumb",
+        ],
     },
     Source {
         name: "the test program",
@@ -46,6 +57,8 @@ pub const SOURCES: [Source; 3] = [
         file: "claude",
         folder: "/home/.local/share/alaya-test/versions",
         test_root: true,
+        args: &lx::ARGS,
+        env: &[],
     },
     Source {
         name: "the broken test program",
@@ -54,6 +67,8 @@ pub const SOURCES: [Source; 3] = [
         file: "claude",
         folder: "/home/.local/share/alaya-test/broken",
         test_root: true,
+        args: &lx::ARGS,
+        env: &[],
     },
 ];
 
@@ -208,7 +223,11 @@ impl World {
             let mut net = WorldNet { w: self, waits: 0 };
             alaya_fetch::release(&mut net, src.base, platform, src.file, &roots, &mut |d| {
                 home.write_at(id, at, d).map_err(|_| alaya_tls::Error::Io)?;
+                let before = at >> 24;
                 at += d.len() as u64;
+                if at >> 24 != before {
+                    say!("download: {} MiB of {} so far", at >> 20, src.name);
+                }
                 Ok(())
             })
         };
@@ -268,8 +287,12 @@ impl World {
         self.files.share(tty, 2);
         let fds = alloc::vec![Some(crate::files::Fd::new(tty, false)); 3];
         let mut argv = alloc::vec![String::from(name)];
-        argv.extend(lx::ARGS.iter().map(|s| String::from(*s)));
-        let env: alloc::vec::Vec<String> = lx::ENV.iter().map(|s| String::from(*s)).collect();
+        argv.extend(SOURCES[which].args.iter().map(|s| String::from(*s)));
+        let env: alloc::vec::Vec<String> = lx::ENV
+            .iter()
+            .chain(SOURCES[which].env)
+            .map(|s| String::from(*s))
+            .collect();
         let image = Image {
             bytes: &head,
             home: Some(id),

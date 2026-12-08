@@ -160,6 +160,10 @@ options:
                     store the last boot left, checks what survived, keeps
                     saving, and QEMU is killed at a random moment
                     (with image: build the pull-the-plug image instead)
+  --claude-code     test only (GitHub's test machine): after the checks,
+                    Alaya downloads Claude Code from Anthropic over the
+                    real internet and starts it; 4 GiB of memory, bigger
+                    disks, an hour (never publish this disk image)
   --timeout <secs>  give up after this long (test only, default 300, or
                     the fuzz time plus 180, or 15 minutes with --long)
   --image <path>    boot this image instead of building one (run and test)
@@ -185,7 +189,12 @@ struct Options {
     display: Option<String>,
     /// Start with an empty backup stick (the boot test does).
     fresh_stick: bool,
+    /// Download and start Claude Code (milestone 8b, step 5e).
+    claude_code: bool,
 }
+
+/// Bigger disks for a run with Claude Code (a 400 MB file).
+static BIG_DISKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -212,7 +221,9 @@ fn main() -> ExitCode {
         plug: None,
         display: None,
         fresh_stick: false,
+        claude_code: false,
     };
+    let mut memory_set = false;
     let mut timeout_set = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -248,6 +259,7 @@ fn main() -> ExitCode {
                 )
             }
             "--long" => opts.long = true,
+            "--claude-code" => opts.claude_code = true,
             "--plug" => {
                 opts.plug = Some(
                     value("--plug")
@@ -259,7 +271,10 @@ fn main() -> ExitCode {
             "--vnc" => opts.display = Some("vnc=:0".into()),
             "--image" => opts.image = Some(PathBuf::from(value("--image"))),
             "--accel" => opts.accel = value("--accel"),
-            "--memory" => opts.memory = value("--memory"),
+            "--memory" => {
+                opts.memory = value("--memory");
+                memory_set = true;
+            }
             "--fault" => {
                 let kind = value("--fault");
                 if !FAULTS.iter().any(|(k, _)| *k == kind) {
@@ -284,6 +299,15 @@ fn main() -> ExitCode {
     }
     if opts.long && !timeout_set {
         opts.timeout = 15 * 60;
+    }
+    if opts.claude_code {
+        BIG_DISKS.store(true, std::sync::atomic::Ordering::Relaxed);
+        if !memory_set {
+            opts.memory = "4G".into();
+        }
+        if !timeout_set {
+            opts.timeout = 60 * 60;
+        }
     }
 
     let result = match command.as_str() {
@@ -438,15 +462,19 @@ fn disk_image() -> Result<PathBuf, String> {
     let path = root().join("build").join("disk.img");
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    if len < DISK_BYTES {
+    let want = if BIG_DISKS.load(std::sync::atomic::Ordering::Relaxed) {
+        4 << 30
+    } else {
+        DISK_BYTES
+    };
+    if len < want {
         let f = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&path)
             .map_err(|e| format!("disk image: {e}"))?;
-        f.set_len(DISK_BYTES)
-            .map_err(|e| format!("disk image: {e}"))?;
+        f.set_len(want).map_err(|e| format!("disk image: {e}"))?;
     }
     Ok(path)
 }
@@ -463,15 +491,19 @@ fn stick_image(fresh: bool) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&path);
     }
     let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    if len < STICK_BYTES {
+    let want = if BIG_DISKS.load(std::sync::atomic::Ordering::Relaxed) {
+        2 << 30
+    } else {
+        STICK_BYTES
+    };
+    if len < want {
         let f = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&path)
             .map_err(|e| format!("stick image: {e}"))?;
-        f.set_len(STICK_BYTES)
-            .map_err(|e| format!("stick image: {e}"))?;
+        f.set_len(want).map_err(|e| format!("stick image: {e}"))?;
     }
     Ok(path)
 }
@@ -681,10 +713,14 @@ fn image_for(opts: &Options) -> Result<PathBuf, String> {
     if opts.plug.is_some() {
         words.push("store-soak".to_string());
     }
+    if opts.claude_code {
+        words.push("claude-code".to_string());
+    }
     if !words.is_empty() {
         if opts.image.is_some() {
             return Err(
-                "--fuzz, --long and --plug build their own image; leave out --image".into(),
+                "--fuzz, --long, --plug and --claude-code build their own image; leave out --image"
+                    .into(),
             );
         }
         return build_image(opts.arch, opts.release, Some(&words.join(" ")));
@@ -946,7 +982,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
             .join("hello"),
     )
     .unwrap_or_default();
-    let test_internet = opts.fault.is_none() && testnet::start(program);
+    // With Claude Code, its names server also answers real names (from
+    // this machine's own lookups), so Alaya reaches Anthropic.
+    let test_internet = opts.fault.is_none() && testnet::start(program, opts.claude_code);
     let mut skipped_internet = false;
     let qmp_path = root().join(format!("build/qmp-{}.sock", std::process::id()));
     let _ = fs::remove_file(&qmp_path);

@@ -287,7 +287,14 @@ pub struct SpaceMeta {
     pub bound: [u32; crate::iommu::MAX_BOUND],
     /// Address spaces: guarded (`SPACE_GUARD`), 1 or 0.
     pub guarded: u64,
+    /// Address spaces: more untyped for page tables, given later with
+    /// `SPACE_ASSIGN` as the space grows (internal capabilities, used in
+    /// order after [`SpaceMeta::pool`]).
+    pub more: [Slot; MORE_POOLS],
 }
+
+/// Pools an address space can be given after its first.
+pub const MORE_POOLS: usize = 15;
 
 pub const SPACE_META: u64 = 4096;
 const _: () =
@@ -295,6 +302,24 @@ const _: () =
 
 pub fn space_meta(space: u64) -> &'static mut SpaceMeta {
     get(space + SPACE_META)
+}
+
+/// Where an address space's pool `i` lives (0: the first, then
+/// [`SpaceMeta::more`]).
+pub fn pool_slot(space: u64, i: usize) -> u64 {
+    if i == 0 {
+        space + SPACE_META
+    } else {
+        space
+            + SPACE_META
+            + core::mem::offset_of!(SpaceMeta, more) as u64
+            + (i as u64 - 1) * core::mem::size_of::<Slot>() as u64
+    }
+}
+
+/// The address space or I/O space whose internal pool slot is `at`.
+pub fn space_of_pool(at: u64) -> u64 {
+    at & !((1u64 << SPACE_BITS) - 1)
 }
 
 /// What kind of internal slot a capability with `alaya_cap::INTERNAL`

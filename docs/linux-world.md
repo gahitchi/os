@@ -451,6 +451,19 @@ test program, straight from Linux home (pages read on first touch). The
 answer says why a download failed (no address, no connection, refused
 certificate, the server said no, wrong size, wrong fingerprint...).
 
+
+## Claude Code (step 5e, decision 189)
+
+`cargo xtask test --claude-code` (GitHub's test machine; job "Claude Code
+inside Alaya") boots with 4 GiB of memory, a 4 GiB disk and a 2 GiB
+stick and the boot flag `claude-code`. After the other checks, check 148
+asks the world for `lx::INSTALL` of Claude Code (the real internet: the
+test names server then also answers real names) and runs it with
+`--version`. Big programs need: page tables that grow (`SPACE_ASSIGN`
+again adds a pool; the world's `map_growing`), the world's 1 GiB and
+256 Ki handles (`m6b::linux_bits`, on machines with 4 GiB or more), and
+musl under Alpine's name. Claude Code is never put in an image.
+
 ## Next
 
 Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):

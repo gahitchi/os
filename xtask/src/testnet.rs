@@ -33,8 +33,10 @@ const VERSION: &str = "1.0.0";
 
 /// Start the services; false when they could not start (another test
 /// run holds the ports), so Alaya's checks will skip the conversation.
-/// `program` is what the releases service publishes.
-pub fn start(program: Vec<u8>) -> bool {
+/// `program` is what the releases service publishes. With `real_names`,
+/// the names server answers names other than `alaya.test` with this
+/// machine's own lookup (for the run with Claude Code).
+pub fn start(program: Vec<u8>, real_names: bool) -> bool {
     let lines = TcpListener::bind(("127.0.0.1", LINES_PORT));
     let names = UdpSocket::bind(("127.0.0.1", NAMES_PORT));
     let time = UdpSocket::bind(("127.0.0.1", TIME_PORT));
@@ -74,7 +76,7 @@ pub fn start(program: Vec<u8>) -> bool {
     thread::spawn(move || {
         let mut b = [0u8; 512];
         while let Ok((len, from)) = names.recv_from(&mut b) {
-            if let Some(answer) = answer(&b[..len]) {
+            if let Some(answer) = answer(&b[..len], real_names) {
                 let _ = names.send_to(&answer, from);
             }
         }
@@ -109,7 +111,7 @@ fn time_answer() -> [u8; 48] {
 }
 
 /// The answer to one names question.
-fn answer(q: &[u8]) -> Option<Vec<u8>> {
+fn answer(q: &[u8], real_names: bool) -> Option<Vec<u8>> {
     if q.len() < 17 || q[2] & 0x80 != 0 {
         return None;
     }
@@ -131,10 +133,26 @@ fn answer(q: &[u8]) -> Option<Vec<u8>> {
     a[2] = 0x84 | (q[2] & 1); // an answer, with authority; recursion as asked
     a[3] = 0x80;
     a[6..12].fill(0);
+    let real = || {
+        use std::net::ToSocketAddrs;
+        (name.as_str(), 443)
+            .to_socket_addrs()
+            .ok()?
+            .find_map(|s| match s.ip() {
+                std::net::IpAddr::V4(v4) => Some(v4.octets()),
+                _ => None,
+            })
+    };
     if name == "alaya.test" {
         if qtype == 1 {
             a[7] = 1;
             a.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2]);
+        }
+    } else if let Some(ip) = real_names.then(real).flatten() {
+        if qtype == 1 {
+            a[7] = 1;
+            a.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+            a.extend_from_slice(&ip);
         }
     } else {
         a[3] |= 3; // no such name

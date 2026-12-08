@@ -15,6 +15,7 @@ touching the rest: stopped (segmentation fault)\n\
 23 bytes: read into fresh memory\n\
 untouched pages read as zeros: yes\n\
 after giving it back: zeros\n\
+400 pages 2 MiB apart: all kept\n\
 closing a part again: stopped (segmentation fault)\n\
 touching unmapped memory: stopped (segmentation fault)\n";
 
@@ -92,6 +93,47 @@ pub(crate) fn run(pass: &mut dyn FnMut(&str)) {
 
     // ---- 147. Alaya's own secure downloader (step 5d).
     downloads(pass);
+}
+
+/// Check 148 (decision 189), on GitHub's test machine only (boot flag
+/// `claude-code`): the Linux world downloads Claude Code from Anthropic
+/// over the real internet, the way the person chose (decision 185), and
+/// starts it: `claude --version`.
+pub(crate) fn claude_code(pass: &mut dyn FnMut(&str)) {
+    let w = install(lx::CLAUDE_CODE);
+    assert!(
+        w[0] == 0,
+        "Claude Code was not downloaded ({}) after {} bytes",
+        w[0],
+        w[1]
+    );
+    say!("claude code: {} bytes in {} s", w[1], w[3]);
+    let ran = alaya_sys::ipc_call(
+        crate::m8f::world_ep(),
+        &Msg::new(lx::RUN_INSTALLED, &[lx::CLAUDE_CODE]),
+        Caps::default(),
+    )
+    .expect("the Linux world");
+    assert!(
+        ran.label() == lx::DONE,
+        "the Linux world answered {}",
+        ran.label()
+    );
+    say!(
+        "claude code: ended with {} after printing {} bytes, {} requests ({} unknown)",
+        ran.words[0],
+        ran.words[1],
+        ran.words[3],
+        ran.words[4]
+    );
+    assert!(
+        ran.words[0] == 0 && ran.words[1] > 0,
+        "Claude Code ended with {} (see its lines above)",
+        ran.words[0]
+    );
+    pass(
+        "Claude Code, downloaded from Anthropic by Alaya and checked, starts in the Linux world and tells its version",
+    );
 }
 
 /// Ask the Linux world for a download: its [`lx::DONE`] words.

@@ -459,7 +459,7 @@ pub fn on_delete(m: &mut Phys, g: &mut Globals, at: SlotRef, c: &Cap, last: bool
                     return false;
                 }
             }
-            internal::SPACE_POOL => vspace::clear(m, at - obj::SPACE_META),
+            internal::SPACE_POOL => vspace::clear(m, obj::space_of_pool(at)),
             internal::IOSPACE_POOL => crate::iommu::clear(m.sys, at - obj::SPACE_META),
             _ => {}
         }

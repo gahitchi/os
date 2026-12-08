@@ -107,6 +107,9 @@ impl<'a> Image<'a> {
 
 pub const NO_ACCESS: u64 = u64::MAX;
 
+/// Page tables added at a time when a space runs out (256 of them).
+const TABLE_POOL_BITS: u8 = 20;
+
 /// Linux error numbers.
 #[allow(dead_code)]
 pub mod e {
@@ -470,11 +473,11 @@ impl World {
             self.free.push(here);
             return Err(e);
         }
-        alaya_sys::page_map(here, start::SPACE, Self::window(p) + addr, map::WRITE)?;
+        self.map_growing(None, here, start::SPACE, Self::window(p) + addr, map::WRITE)?;
         let there = self.slot()?;
         alaya_sys::copy(at(there), at(here), rights::ALL)?;
         if flags != NO_ACCESS {
-            alaya_sys::page_map(there, space, addr, flags)?;
+            self.map_growing(Some(p), there, space, addr, flags)?;
         }
         self.proc_mut(p)
             .pages
@@ -514,7 +517,36 @@ impl World {
         if flags == NO_ACCESS {
             return Ok(());
         }
-        alaya_sys::page_map(there, space, addr, flags)
+        self.map_growing(Some(p), there, space, addr, flags)
+    }
+
+    /// Map `page` into `space` (process `p`'s, or the world's own for
+    /// None); when the space has no page tables left, it gets 256 more
+    /// (1 MiB, from the process's memory or the world's) and the page is
+    /// mapped again. Big programs spread over gigabytes (step 5e).
+    fn map_growing(
+        &mut self,
+        p: Option<usize>,
+        page: u64,
+        space: u64,
+        addr: u64,
+        flags: u64,
+    ) -> Result<(), Error> {
+        match alaya_sys::page_map(page, space, addr, flags) {
+            Err(Error::NoMemory) => {}
+            r => return r,
+        }
+        let pool = self.slot()?;
+        let made = match p {
+            Some(p) => self.proc_retype(p, Kind::Untyped, TABLE_POOL_BITS, pool),
+            None => alaya_sys::retype(self.mem.ut, Kind::Untyped, TABLE_POOL_BITS, 1, at(pool)),
+        };
+        if let Err(e) = made.and_then(|_| alaya_sys::space_assign(space, pool)) {
+            self.free.push(pool);
+            return Err(e);
+        }
+        self.free.push(pool);
+        alaya_sys::page_map(page, space, addr, flags)
     }
 
     /// The flags of the lazy memory of process `p` at `addr`, if any.
