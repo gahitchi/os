@@ -31,9 +31,9 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 13] = tests!(
+pub const TESTS: [Test; 14] = tests!(
     "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask",
-    "net", "sends", "mem"
+    "net", "sends", "mem", "events"
 );
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
@@ -137,6 +137,10 @@ pub enum Node {
     PtySlave(u64),
     /// A socket (milestone 8b, step 4b), by the world's own number.
     Socket(u64),
+    /// Linux's event tools (milestone 8b, step 5b).
+    EventFd(u64),
+    TimerFd(u64),
+    Epoll(u64),
 }
 
 /// An open file, shared by the descriptors copied from one open (as
@@ -191,6 +195,8 @@ pub struct Files {
     /// descriptor closed).
     pub sockets: BTreeMap<u64, crate::net::Socket>,
     pub closed_sockets: Vec<crate::net::Socket>,
+    /// eventfd, timerfd and epoll files (milestone 8b, step 5b).
+    pub events: crate::events::Events,
     next: u64,
 }
 
@@ -247,6 +253,10 @@ impl Files {
                 if let Some(x) = self.sockets.remove(&s).filter(|x| x.net_id().is_some()) {
                     self.closed_sockets.push(x);
                 }
+                return;
+            }
+            n @ (Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_)) => {
+                self.events.closed(&n);
                 return;
             }
             Node::Home { id, data, .. } => {
@@ -718,10 +728,19 @@ impl World {
         if let Node::Socket(_) = self.files.open[&o].node {
             return self.sock_recv(p, fd, dst, 0).0;
         }
+        let nb = self.files.open[&o].nonblock;
+        match self.files.open[&o].node {
+            Node::EventFd(id) => return self.eventfd_read(id, nb, dst),
+            Node::TimerFd(id) => return self.timerfd_read(id, nb, dst),
+            Node::Epoll(_) => return Ans::Now(-e::EINVAL),
+            _ => {}
+        }
         let f = self.files.open.get_mut(&o).unwrap();
         match &f.node {
             Node::Tty | Node::Null => Ans::Now(0),
-            Node::Socket(_) => Ans::Now(-e::EBADF),
+            Node::Socket(_) | Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_) => {
+                Ans::Now(-e::EBADF)
+            }
             Node::PipeWrite(_) => Ans::Now(-e::EBADF),
             Node::Dir(_) => Ans::Now(-e::EISDIR),
             Node::Home { data, path, .. } => {
@@ -840,6 +859,12 @@ impl World {
             f.dirty = true;
             return Ans::Now(len as i64);
         }
+        let nb = self.files.open[&o].nonblock;
+        match self.files.open[&o].node {
+            Node::EventFd(id) => return self.eventfd_write(id, nb, src),
+            Node::TimerFd(_) | Node::Epoll(_) => return Ans::Now(-e::EINVAL),
+            _ => {}
+        }
         if let Node::Socket(_) = self.files.open[&o].node {
             let src = Vec::from(&*src);
             let r = self.sock_send(p, fd, &src, None, 0);
@@ -852,7 +877,11 @@ impl World {
         }
         let f = self.files.open.get(&o).unwrap();
         match &f.node {
-            Node::Home { .. } | Node::Socket(_) => Ans::Now(-e::EBADF),
+            Node::Home { .. }
+            | Node::Socket(_)
+            | Node::EventFd(_)
+            | Node::TimerFd(_)
+            | Node::Epoll(_) => Ans::Now(-e::EBADF),
             Node::Tty => {
                 self.printed(p, src);
                 Ans::Now(len as i64)
@@ -1059,6 +1088,8 @@ impl World {
             Node::Home { data, .. } => (S_IFREG | 0o644, data.len() as u64, 1),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
             Node::Socket(_) => (0o140000 | 0o777, 0, 1),
+            // Linux shows these as files of no kind ("anon_inode").
+            Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_) => (0o600, 0, 1),
             Node::File { bytes, path } => (
                 S_IFREG
                     | if path.starts_with("/bin/") || path.starts_with("/lib/") {

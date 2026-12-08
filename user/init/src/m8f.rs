@@ -304,7 +304,10 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     assert!(
         x.keys(
             "echo /bin/*{enter}",
-            || log_has(&term, "/bin/ask /bin/bash /bin/crash /bin/git /bin/hello"),
+            || log_has(
+                &term,
+                "/bin/ask /bin/bash /bin/crash /bin/events /bin/git /bin/hello"
+            ),
             slow
         ),
         "bash did not list /bin"

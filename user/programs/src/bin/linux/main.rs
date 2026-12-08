@@ -30,6 +30,7 @@
 extern crate alloc;
 
 mod calls;
+mod events;
 mod files;
 mod home;
 mod net;
