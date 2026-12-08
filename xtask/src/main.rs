@@ -1237,8 +1237,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
 const LINUX_OUT_MARKER: &str = "linux: ";
 
 /// Linux test programs that talk to the test internet by its names
-/// (milestone 8b, step 4b): not run here.
-const ONLY_IN_ALAYA: [&str; 1] = ["net"];
+/// (milestone 8b, step 4b) or to the fake internet of a trial (step 4e):
+/// not run here.
+const ONLY_IN_ALAYA: [&str; 2] = ["net", "sends"];
 
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];

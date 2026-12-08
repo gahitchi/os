@@ -78,6 +78,21 @@ with the rest of the history. An app can write only its own; only the
 desktop and init can read them (`fs::CONNECTIONS`, newest first). Boot
 check 142 reads back the Linux test program's connections.
 
+## What an app sends: the trial (decision 184)
+
+`lx::TRIAL` runs a Linux test program in a trial (`user/programs/src/bin/linux/trial.rs`).
+Its sockets are fake: they carry `trial::FAKE` in their number, and every
+call on them is answered inside the Linux world, never by the network
+program. Names asked of 127.0.0.53 get made-up addresses from
+198.18.0.1; TCP connections open at once and end as soon as the program
+waits for an answer; what is sent is counted per place, and the first
+bytes of a connection are read for a TLS ClientHello's server name.
+Web addresses written in the program's file (`https://host/...`) are
+added as guesses. The world prints the summary as `NAME would: ...`
+lines and answers with its length and hash; boot check 143 runs the test
+program `sends` this way. Trial connections are not written into the
+history.
+
 ## The test internet
 
 `cargo xtask test` runs three small services on the test machine's own

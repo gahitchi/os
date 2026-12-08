@@ -66,6 +66,11 @@ fn run_linux(which: u64) -> (u64, u64, u64, u64) {
 /// Run Linux test program `which`: the world's whole answer (exit code,
 /// bytes printed, their FNV-1a hash, requests, unknown requests, the
 /// rest).
+/// The Linux world's endpoint, for Alaya's own requests.
+pub(crate) fn world_ep() -> u64 {
+    WORLD_EP.load(SeqCst)
+}
+
 pub(crate) fn run_linux_words(which: u64) -> [u64; 6] {
     let m = alaya_sys::ipc_call(
         WORLD_EP.load(SeqCst),
