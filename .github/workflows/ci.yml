@@ -276,7 +276,7 @@ jobs:
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install && rustup show
 
-      - name: Download and start Claude Code, KVM, 2 cores, 4 GiB
+      - name: Download and start Claude Code, KVM, 2 cores, 8 GiB
         continue-on-error: true
         run: cargo xtask test --accel kvm --cpus 2 --claude-code
 

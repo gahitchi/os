@@ -1190,18 +1190,22 @@ impl Session<'_> {
 }
 
 /// The Linux world's memory: (all of it, its own part, its handle table)
-/// in bits. 128 MiB normally; on a machine whose biggest free block is 2
-/// GiB or more (4 GiB of memory), 1 GiB, with room for 256 Ki handles (two a page), so a
-/// program as big as Claude Code fits (milestone 8b, step 5e).
+/// in bits. 128 MiB normally. On a machine whose biggest free block is 2
+/// GiB (4 GiB of memory), 1 GiB with 512 MiB for its programs; with a 4
+/// GiB block (8 GiB of memory), 2 GiB with 1 GiB for them, so a program
+/// as big as Claude Code fits (milestone 8b, step 5e). Its programs live
+/// in its own part only, and each of their pages takes two handles.
 pub(crate) fn linux_bits(info: &BootInfo) -> (u8, u8, u8) {
     let biggest = info.untyped[..info.untyped_count as usize]
         .iter()
         .map(|b| b.size_bits)
         .max()
         .unwrap_or(0);
-    if biggest >= 31 {
-        (30, 27, 18)
-    } else {
-        (27, 26, 15)
+    // Its own part is where its Linux programs live (each page needs two
+    // handles); the rest is its handle table and page tables.
+    match biggest {
+        32.. => (31, 30, 20),
+        31 => (30, 29, 19),
+        _ => (27, 26, 15),
     }
 }

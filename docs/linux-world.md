@@ -455,13 +455,13 @@ certificate, the server said no, wrong size, wrong fingerprint...).
 ## Claude Code (step 5e, decision 189)
 
 `cargo xtask test --claude-code` (GitHub's test machine; job "Claude Code
-inside Alaya") boots with 4 GiB of memory, a 4 GiB disk and a 2 GiB
+inside Alaya") boots with 8 GiB of memory, a 4 GiB disk and a 2 GiB
 stick and the boot flag `claude-code`. After the other checks, check 148
 asks the world for `lx::INSTALL` of Claude Code (the real internet: the
 test names server then also answers real names) and runs it with
 `--version`. Big programs need: page tables that grow (`SPACE_ASSIGN`
-again adds a pool; the world's `map_growing`), the world's 1 GiB and
-256 Ki handles (`m6b::linux_bits`, on machines with 4 GiB or more), and
+again adds a pool; the world's `map_growing`), the world's memory and handles (`m6b::linux_bits`: 1 GiB on machines
+with 4 GiB, 2 GiB with 8 GiB; tables up to 2^20 slots), and
 musl under Alpine's name. Claude Code is never put in an image.
 After its first real start (787 requests, then a crash), the world
 learned `sysinfo` (memory as the world has it; JavaScript engines size
