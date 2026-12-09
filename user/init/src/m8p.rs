@@ -258,14 +258,15 @@ fn rules_screen(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         log_ends(&term, "[exit 0]\n"),
         "something ran before the rules were approved"
     );
-    // A side copy (the first choice): it runs, and Alaya's checks show.
+    // A side copy (the first choice): it runs, and Alaya's checks show
+    // (the terminal writes its record a moment after the program ended).
     assert!(
-        x.keys("{enter}", || screen() == 3, slow),
-        "the side copy's result did not show"
-    );
-    assert!(
-        log_has(&term, "home: wrote a file\ngoodbye\n[exit 0]\n"),
-        "the program did not run on the side copy"
+        x.keys(
+            "{enter}",
+            || screen() == 3 && log_has(&term, "home: wrote a file\ngoodbye\n[exit 0]\n"),
+            slow
+        ),
+        "the program did not run on the side copy, or its result did not show"
     );
     assert!(
         !written(),
