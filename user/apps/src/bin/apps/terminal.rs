@@ -101,6 +101,13 @@ fn run_tool(main: Main, words: &[&str]) -> (i32, String) {
     (code, out)
 }
 
+/// What asking the Linux world to start a line did.
+enum Start {
+    Session(u64),
+    /// Alaya shows the program's rules first: this ticket comes back.
+    Rules(u64),
+}
+
 /// The Linux world, as the terminal reaches it.
 struct Linux {
     ep: u64,
@@ -116,8 +123,18 @@ impl Linux {
             .map(|m| (m.label(), m.words))
     }
 
-    /// Start `line` in a new terminal pair of `cols` by `rows`.
-    fn start(&mut self, line: &str, cols: u64, rows: u64) -> Result<u64, String> {
+    /// Start `line` in a new terminal pair of `cols` by `rows`. A program
+    /// Alaya downloads (Claude Code) answers with a ticket first: Alaya
+    /// shows its rules, and once the person approved, the same line goes
+    /// again with the ticket (step 5f).
+    fn start(
+        &mut self,
+        line: &str,
+        cols: u64,
+        rows: u64,
+        window: u64,
+        ticket: u64,
+    ) -> Result<Start, String> {
         if !self.reset {
             self.call(lx::T_RESET, &[])
                 .ok_or("Alaya's Linux world is not there.")?;
@@ -132,8 +149,9 @@ impl Linux {
                 _ => return Err(String::from("That command line is too long.")),
             }
         }
-        match self.call(lx::T_START, &[cols, rows]) {
-            Some((lx::T_OK, w)) => Ok(w[0]),
+        match self.call(lx::T_START, &[cols, rows, window, ticket]) {
+            Some((lx::T_OK, w)) => Ok(Start::Session(w[0])),
+            Some((lx::T_RULES, w)) => Ok(Start::Rules(w[0])),
             Some((lx::T_NOT_FOUND, _)) => Err(String::new()),
             Some((lx::BUSY, _)) => Err(String::from(
                 "The Linux world runs as many programs as it can; try again soon.",
@@ -327,6 +345,9 @@ pub fn run(info: &'static StartInfo, mut mem: Mem, store: Store) -> ! {
     }
     let mut input = String::new();
     let mut running: Option<Running> = None;
+    // A downloaded program whose rules Alaya shows: its ticket and the
+    // command line (step 5f).
+    let mut waiting: Option<(u64, String)> = None;
     let lh = 17;
     // Columns and rows a Linux program sees.
     let size = |win: &Window, fonts: &alaya_ui::text::Fonts| {
@@ -339,6 +360,8 @@ pub fn run(info: &'static StartInfo, mut mem: Mem, store: Store) -> ! {
     let mut changed = true;
     loop {
         let mut run_line: Option<String> = None;
+        // The ticket the person approved, for `run_line`.
+        let mut ticket = 0;
         while let Some(e) = win.next_event() {
             changed = true;
             if let Some(r) = running.as_mut() {
@@ -388,13 +411,51 @@ pub fn run(info: &'static StartInfo, mut mem: Mem, store: Store) -> ! {
                 Event::Picked { file: None, .. } => {
                     lines.push(String::from("Nothing was handed over."))
                 }
+                // A downloaded program's rules (step 5f).
+                Event::Job { what, arg } => match what {
+                    dk::job_event::PROGRAM_OK if waiting.as_ref().is_some_and(|w| w.0 == arg) => {
+                        if let Some((t, cmd)) = waiting.take() {
+                            ticket = t;
+                            run_line = Some(cmd);
+                        }
+                        // What is typed next is for the program.
+                        break;
+                    }
+                    dk::job_event::PROGRAM_NO if waiting.as_ref().is_some_and(|w| w.0 == arg) => {
+                        let cmd = waiting.take().map(|w| w.1).unwrap_or_default();
+                        lines.push(String::from("You said no: it did not start."));
+                        lines.push(String::from("[exit 126]"));
+                        say!("terminal: {cmd}: rules refused -> exit 126");
+                        if let Some(f) = log {
+                            let mut text = store.read_all(f).unwrap_or_default();
+                            text.extend_from_slice(
+                                format!("$ {cmd}\nYou said no: it did not start.\n[exit 126]\n")
+                                    .as_bytes(),
+                            );
+                            let keep = text.len().saturating_sub(64 * 1024);
+                            let _ = store.write_all(f, &text[keep..]);
+                            let _ = store.save();
+                        }
+                    }
+                    dk::job_event::KEPT => {
+                        lines.push(format!("Its work in Linux home was kept ({arg} files)."));
+                        say!("terminal: side copy kept, {arg} files");
+                    }
+                    dk::job_event::THROWN => {
+                        lines.push(String::from("Its work in Linux home was thrown away."));
+                        say!("terminal: side copy thrown away");
+                    }
+                    _ => {}
+                },
                 Event::Close => crate::closed(&win),
                 _ => {}
             }
         }
         if let Some(cmd) = run_line {
             let words: Vec<&str> = cmd.split_whitespace().collect();
-            lines.push(format!("$ {cmd}"));
+            if ticket == 0 {
+                lines.push(format!("$ {cmd}"));
+            }
             let mut out = String::new();
             let mut code = 0;
             // A Linux program to start, instead of a tool.
@@ -434,8 +495,18 @@ pub fn run(info: &'static StartInfo, mut mem: Mem, store: Store) -> ! {
             let mut started = false;
             if let (Some(l), Some(line)) = (linux.as_mut(), &linux_line) {
                 let (c, rw) = size(&win, &fonts);
-                match l.start(line, c, rw) {
-                    Ok(id) => {
+                match l.start(line, c, rw, win.id, ticket) {
+                    Ok(Start::Rules(t)) => {
+                        // Alaya, not the terminal, shows its rules; it
+                        // starts once the person approved them.
+                        waiting = Some((t, cmd.clone()));
+                        lines.push(String::from(
+                            "Alaya shows you its rules first; it starts once you approve them.",
+                        ));
+                        say!("terminal: {cmd} -> its rules first");
+                        started = true;
+                    }
+                    Ok(Start::Session(id)) => {
                         say!("terminal: {cmd} -> Linux session {id}");
                         let mut before =
                             log.and_then(|f| store.read_all(f).ok()).unwrap_or_default();

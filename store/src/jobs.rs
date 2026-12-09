@@ -647,9 +647,21 @@ impl<D: Disk> Store<D> {
             return Ok(Kept::Held(report));
         }
         let extra = if passed { 0 } else { what::ANYWAY };
+        let first_obj = self.branch(side)?.side.ok_or(Error::BadRequest)?.first_obj;
         match self.side_keep_as(side, j.app, extra, side_wins, owner_wins)? {
             Keep::Conflicts(c) => Ok(Kept::Conflicts(c)),
             Keep::Kept(f) => {
+                // Files the app made on the side are its own, as if it
+                // had made them in the person's files (its grant was the
+                // side branch's, which is gone; milestone 8b, step 5f).
+                for &file in &f {
+                    if file.class() == Class::Documents
+                        && file.obj() >= first_obj
+                        && self.stat(j.owner, file).is_ok()
+                    {
+                        self.own_file(j.owner, j.app, file)?;
+                    }
+                }
                 self.job_forget_rules(j.owner, side)?;
                 Ok(Kept::Kept(f))
             }

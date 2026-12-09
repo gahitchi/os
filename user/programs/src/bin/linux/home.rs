@@ -118,7 +118,7 @@ impl Home {
     }
 
     /// "Linux home", found or made (the Linux world's own folder).
-    fn root(&self) -> Result<u64, i64> {
+    pub fn root(&self) -> Result<u64, i64> {
         if self.root.get() == 0 {
             let docs = self.store.root(fs::DOCS).map_err(errno)?;
             let f = match self.store.lookup(docs, FOLDER) {
@@ -443,6 +443,32 @@ impl Home {
         h.valid = h.size;
         self.unsaved.set(true);
         Ok(())
+    }
+
+    /// Everything written goes to the store and is saved: Linux home is
+    /// about to change under the world (a side copy starts or ends;
+    /// milestone 8b, step 5f).
+    pub fn give_all(&self) {
+        let files: Vec<u64> = self.held.borrow().keys().copied().collect();
+        for f in files {
+            let _ = self.give(f);
+        }
+        let _ = self.store.save();
+        self.unsaved.set(false);
+    }
+
+    /// Linux home changed under the world (the person kept or threw away
+    /// a side copy's work): what it holds of open files is read again.
+    pub fn read_again(&self) {
+        for (f, h) in self.held.borrow_mut().iter_mut() {
+            h.pieces.clear();
+            h.dirty.clear();
+            h.resized = false;
+            if let Ok((size, _, _)) = self.store.stat(*f) {
+                h.size = size;
+                h.valid = size;
+            }
+        }
     }
 
     /// Too many pieces held: written ones go to the store, and all are

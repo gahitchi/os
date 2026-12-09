@@ -137,6 +137,16 @@ fn a_job_changes_only_its_folder_and_is_kept_when_checks_pass() {
     s.commit(50).unwrap();
     assert_eq!(read(&mut s, 1, w.index), b"<h1>Welcome</h1> new things");
     assert_eq!(s.lookup(1, w.folder, b"news.html").unwrap(), news);
+    // A file it made on the side is its own once kept; a file it only
+    // changed is not (milestone 8b, step 5f).
+    assert_eq!(
+        s.access(1, HELPER, news, 60).unwrap(),
+        alaya_store::grants::Access::Current(true)
+    );
+    assert_eq!(
+        s.access(1, HELPER, w.index, 60).unwrap(),
+        alaya_store::grants::Access::No
+    );
     assert!(s.jobs(1).unwrap().is_empty());
     assert!(s.sides(1).unwrap().is_empty());
     // On record as the helper's work, kept from a job.

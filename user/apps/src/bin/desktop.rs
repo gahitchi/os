@@ -32,6 +32,7 @@ use alaya_apps::store::{self as st, Entry, Lasts, Store, Undone, label};
 use alaya_crypto::{pin_key, sha256};
 use alaya_programs::desktop::{self as dk, event, parts, place, role, stage};
 use alaya_programs::files::{self as fs, APPS, DOCS, act};
+use alaya_programs::linux as lx;
 use alaya_programs::seat::{self, InputPage, ScreenPage, ev, unpack};
 use alaya_programs::{load, store};
 use alaya_sys::abi::{StartInfo, call, map, start};
@@ -177,6 +178,15 @@ enum JobStage {
         report: st::JobReport,
         conflicts: Vec<u64>,
     },
+    /// A program Alaya downloads for the Linux world (Claude Code) was
+    /// asked for in the terminal: its rules, and how its work is kept
+    /// (row 0 a side copy, row 1 directly; milestone 8b, step 5f).
+    Program {
+        ticket: u64,
+        which: usize,
+        /// On this computer already (else Alaya fetches it first).
+        here: bool,
+    },
 }
 
 /// The checklist a job's folder may hold: its lines are checked by
@@ -274,6 +284,11 @@ struct Desk {
     search: Option<Search>,
     /// A job's rules screen or result is up.
     job: Option<JobScreen>,
+    /// A Linux program's rules the person approved, until the Linux
+    /// world takes them: ticket, which, how ([`dk::program_rules`]).
+    program_ok: Option<(u64, u64, u64)>,
+    /// The Linux world took a side copy's approval: it may start the job.
+    program_side: bool,
     /// A file handed over from the search box, for an app that is still
     /// starting: (role, the event its window gets).
     hand: Option<(u64, [u64; 5])>,
@@ -437,6 +452,8 @@ fn main(info: &'static StartInfo) -> ! {
         pick: None,
         search: None,
         job: None,
+        program_ok: None,
+        program_side: false,
         hand: None,
         groups_of: Vec::new(),
         groups: Vec::new(),
@@ -1714,8 +1731,12 @@ impl Desk {
             } else if no.contains(x, y) {
                 self.job_key(Key::Escape);
             } else if let Some(i) = scene::picker_row_at(self.width, self.height, x, y, first)
-                && let JobStage::Folder(l) = &j.stage
-                && i < l.len()
+                && match &j.stage {
+                    JobStage::Folder(l) => i < l.len(),
+                    // The two ways its work is kept.
+                    JobStage::Program { .. } => i < 2,
+                    _ => false,
+                }
             {
                 j.chosen = i;
                 self.damage_all();
@@ -2497,14 +2518,133 @@ impl Desk {
         dk::OK
     }
 
+    /// The Linux world about a program Alaya downloads for it (Claude
+    /// Code; dk::PROGRAM_RULES, milestone 8b, step 5f).
+    fn program_rules(&mut self, w: &[u64; 6]) -> [u64; 6] {
+        use dk::program_rules as pr;
+        let bad = [dk::BAD_REQUEST, 0, 0, 0, 0, 0];
+        let Some(s) = self.mine() else {
+            return bad;
+        };
+        let world = fs::app_id(role::LINUX);
+        match w[0] {
+            pr::ASK => {
+                // Over the terminal's own window, and one screen at a time.
+                let which = w[2] as usize;
+                let Some(win) = self
+                    .wins
+                    .iter()
+                    .find(|x| u64::from(x.id) == w[4] && x.owner == role::TERMINAL)
+                    .map(|x| x.id)
+                else {
+                    return [dk::NO_WINDOW, 0, 0, 0, 0, 0];
+                };
+                if which >= lx::PROGRAMS.len()
+                    || self.pick.is_some()
+                    || self.ask.is_some()
+                    || self.job.is_some()
+                {
+                    return bad;
+                }
+                say!(
+                    "{} asked for in the terminal: its rules first",
+                    lx::PROGRAMS[which].name
+                );
+                self.program_ok = None;
+                self.job = Some(JobScreen {
+                    win,
+                    role: role::LINUX,
+                    chosen: 0,
+                    stage: JobStage::Program {
+                        ticket: w[1],
+                        which,
+                        here: w[3] != 0,
+                    },
+                });
+                self.damage_all();
+                [dk::OK, 0, 0, 0, 0, 0]
+            }
+            pr::TAKE => match self.program_ok.take() {
+                // Exactly what the person approved, once.
+                Some((ticket, which, how)) if ticket == w[1] && which == w[2] => {
+                    self.program_side = how == pr::SIDE;
+                    [dk::OK, how, 0, 0, 0, 0]
+                }
+                _ => bad,
+            },
+            pr::SIDE_START if self.program_side => {
+                self.program_side = false;
+                let Some(home) = s
+                    .root(DOCS)
+                    .ok()
+                    .and_then(|d| s.lookup(d, "Linux home").ok())
+                else {
+                    return bad;
+                };
+                // The person's private files there stay as they are (and
+                // invisible to it).
+                let mut keep_same = Vec::new();
+                for e in s.list(home).unwrap_or_default() {
+                    if !e.is_dir && keep_same.len() < 8 && s.private(e.file, None).unwrap_or(false)
+                    {
+                        keep_same.push(e.file);
+                    }
+                }
+                match s.job_start(world, home, JOB_CHECKS, 0, &keep_same, b"job: Linux home") {
+                    Ok(_) => {
+                        say!("the Linux world works on a side copy of Linux home");
+                        [dk::OK, 0, 0, 0, 0, 0]
+                    }
+                    Err(e) => {
+                        say!("could not start the side copy: {e}");
+                        bad
+                    }
+                }
+            }
+            pr::DONE => {
+                // What Alaya's checks found, over the terminal's window if
+                // it is still there.
+                if self.pick.is_some() || self.ask.is_some() || self.job.is_some() {
+                    return bad;
+                }
+                let win = self
+                    .wins
+                    .iter()
+                    .find(|x| u64::from(x.id) == w[1] && x.owner == role::TERMINAL)
+                    .map_or(0, |x| x.id);
+                let Ok(report) = s.job_check(world) else {
+                    return bad;
+                };
+                say!(
+                    "the Linux world's side copy is done; Alaya's checks: {}",
+                    job_summary(&report)
+                );
+                self.job = Some(JobScreen {
+                    win,
+                    role: role::LINUX,
+                    chosen: 0,
+                    stage: JobStage::Result {
+                        report,
+                        conflicts: Vec::new(),
+                    },
+                });
+                self.damage_all();
+                [dk::OK, 0, 0, 0, 0, 0]
+            }
+            _ => bad,
+        }
+    }
+
     /// For STATE: 0 no job screen, 1 choosing the folder, 2 the rules,
-    /// 3 the result (passed), 4 held, 5 conflicts to settle.
+    /// 3 the result (passed), 4 held, 5 conflicts to settle, 6 a Linux
+    /// program's rules (step 5f).
     fn job_state(&self) -> u64 {
         match &self.job {
             None => 0,
             Some(j) => match &j.stage {
                 JobStage::Folder(_) => 1,
                 JobStage::Rules { .. } => 2,
+                JobStage::Program { .. } => 6,
                 JobStage::Result { conflicts, .. } if !conflicts.is_empty() => 5,
                 JobStage::Result { report, .. } if report.passed => 3,
                 JobStage::Result { .. } => 4,
@@ -2520,6 +2660,14 @@ impl Desk {
             }
             (JobStage::Folder(l), Key::Down) => {
                 j.chosen = (j.chosen + 1).min(l.len().saturating_sub(1))
+            }
+            (JobStage::Program { .. }, Key::Up) => j.chosen = 0,
+            (JobStage::Program { .. }, Key::Down) => j.chosen = 1,
+            (JobStage::Program { ticket, which, .. }, Key::Escape) => {
+                let (win, ticket, which) = (j.win, *ticket, *which);
+                self.job = None;
+                say!("{}: you said no", lx::PROGRAMS[which].name);
+                self.push(win, [event::JOB, dk::job_event::PROGRAM_NO, ticket, 0, 0]);
             }
             (JobStage::Rules { .. }, Key::Backspace) => {
                 // Back to the folders.
@@ -2653,6 +2801,27 @@ impl Desk {
                         self.push(j.win, [event::JOB, dk::job_event::REFUSED, 0, 0, 0]);
                     }
                 }
+            }
+            JobStage::Program { ticket, which, .. } => {
+                let how = if j.chosen == 0 {
+                    dk::program_rules::SIDE
+                } else {
+                    dk::program_rules::DIRECT
+                };
+                self.program_ok = Some((ticket, which as u64, how));
+                say!(
+                    "{}: you approved its rules, {}",
+                    lx::PROGRAMS[which].name,
+                    if how == dk::program_rules::SIDE {
+                        "on a side copy"
+                    } else {
+                        "directly"
+                    }
+                );
+                self.push(
+                    j.win,
+                    [event::JOB, dk::job_event::PROGRAM_OK, ticket, how, 0],
+                );
             }
             JobStage::Result { report, conflicts } => {
                 if !report.passed && !deliberate {
@@ -2797,6 +2966,62 @@ impl Desk {
                     no: "Cancel",
                     field: None,
                     empty: "No folders in your documents yet: make one in the file browser.",
+                }
+            }
+            JobStage::Program { which, here, .. } => {
+                let p = &lx::PROGRAMS[*which];
+                let mut rows = alloc::vec![
+                    String::from(
+                        "Work on a side copy of Linux home: you see the result, then keep it or throw it away   ·   recommended"
+                    ),
+                    String::from(
+                        "Work directly in Linux home: each change is kept as it is made, in your history, with undo"
+                    ),
+                    String::from("May change: files in Linux home   ·   enforced"),
+                    String::from("Your other documents: not there for it   ·   enforced"),
+                    String::from(
+                        "Your private files in Linux home: invisible to it on a side copy   ·   enforced"
+                    ),
+                ];
+                if p.connects.is_empty() {
+                    rows.push(String::from(
+                        "Connects to: nothing its maker names   ·   every connection is in your history",
+                    ));
+                }
+                for c in p.connects {
+                    rows.push(alloc::format!(
+                        "Connects to {c}   ·   from its maker; every connection is in your history"
+                    ));
+                }
+                rows.push(alloc::format!(
+                    "Turned off by Alaya: {}   ·   set by Alaya",
+                    p.turned_off
+                ));
+                rows.push(String::from(
+                    "Ends when you close the terminal window   ·   enforced",
+                ));
+                if !here {
+                    rows.push(alloc::format!(
+                        "First, Alaya fetches it from {} (about {} MB) and checks its fingerprint",
+                        p.maker,
+                        p.size_mb
+                    ));
+                }
+                JobView {
+                    title: alloc::format!("{}: the rules before it starts", capital(p.name)),
+                    hint: alloc::format!(
+                        "From {}. Choose how its work is kept (up and down), then Start.",
+                        p.maker
+                    ),
+                    rows,
+                    mark: true,
+                    foot: String::from(
+                        "Enforced: it cannot. From its maker: what it says it does; Alaya keeps the record.",
+                    ),
+                    ok: "Start",
+                    no: "Cancel",
+                    field: None,
+                    empty: "",
                 }
             }
             JobStage::Result { report, conflicts } => {
@@ -3115,6 +3340,7 @@ impl Desk {
                 0,
             ),
             dk::JOB => ([self.job_request(owner, &w), 0, 0, 0, 0, 0], 0),
+            dk::PROGRAM_RULES if owner == role::LINUX => (self.program_rules(&w), 0),
             dk::PAGE => match find(self, w[0]) {
                 Some(i) if w[1] < dk::PAGES => {
                     // Lend a copy of the page; the desktop keeps its own.

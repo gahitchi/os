@@ -85,6 +85,19 @@ int main(int argc, char **argv)
 
     rt_puts(sys0(NR_getpid) > 0 ? "pid: yes\n" : "pid: no\n");
     rt_puts(tls_works() ? "thread pointer: works\n" : "thread pointer: broken\n");
+
+    /* "write": leave a file in the home folder (the rules screen's
+     * checks, milestone 8b, step 5f: on a side copy it is kept only if
+     * the person keeps the work). */
+    if (argc > 1 && rt_streq(argv[1], "write")) {
+        static const char text[] = "written by the test program\n";
+        long fd = sys6(NR_openat, AT_FDCWD, (long)"/home/from-the-side.txt",
+                       O_WRONLY | O_CREAT | O_TRUNC, 0644, 0, 0);
+        long n = fd >= 0 ? sys3(NR_write, fd, (long)text, sizeof text - 1) : -1;
+        if (fd >= 0)
+            sys1(NR_close, fd);
+        rt_puts(n == (long)(sizeof text - 1) ? "home: wrote a file\n" : "home: could not write\n");
+    }
     rt_puts("goodbye\n");
     return 0;
 }

@@ -36,6 +36,7 @@ mod home;
 mod install;
 mod net;
 mod requests;
+mod rules;
 mod signals;
 #[allow(dead_code)]
 #[path = "../../../../apps/src/store.rs"]
@@ -383,6 +384,14 @@ pub struct World {
     ntfn: u64,
     /// Programs Alaya downloaded, by source (step 5d).
     installed: [Option<String>; install::SOURCES.len()],
+    /// The desktop (the Linux world is an app): it shows a downloaded
+    /// program's rules (step 5f).
+    desktop: u64,
+    /// Rules tickets given so far.
+    tickets: u64,
+    /// A side copy's program ended: Linux home is read again once the
+    /// person kept or threw away its work (clock ticks to the next look).
+    job_watch: Option<u32>,
 }
 
 fn at(index: u64) -> At {
@@ -1579,6 +1588,7 @@ impl World {
         if let Some(h) = self.home.as_mut() {
             h.save_if_due(now, per_ms, false);
         }
+        self.watch_job();
         for t in 0..TASKS {
             let Some(w) = self.tasks[t].as_ref().and_then(|x| x.waiting.as_ref()) else {
                 continue;
@@ -1649,6 +1659,9 @@ fn main(info: &'static StartInfo) -> ! {
         seed: alaya_sys::clock() | 1,
         ntfn,
         installed: [const { None }; install::SOURCES.len()],
+        desktop: g + alaya_programs::desktop::APP_G_DESKTOP,
+        tickets: 0,
+        job_watch: None,
     };
     // Linux home: through the store, as the person logged in.
     let store = g + alaya_programs::desktop::APP_G_STORE;
