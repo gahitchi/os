@@ -265,23 +265,10 @@ impl World {
     /// Run the program source `which` installed, as a job answered to
     /// `asker` when it ends (like a test program).
     pub fn start_installed(&mut self, which: usize, asker: u64) -> Result<usize, Error> {
-        let path = self
-            .installed
-            .get(which)
-            .cloned()
-            .flatten()
-            .ok_or(Error::InvalidArgument)?;
-        let home = self.home.as_ref().ok_or(Error::InvalidArgument)?;
-        let (id, dir) = home.find(&path).map_err(|_| Error::InvalidArgument)?;
-        if dir {
+        if self.installed.get(which).is_none_or(Option::is_none) {
             return Err(Error::InvalidArgument);
         }
-        let len = home.size_of(id).map_err(|_| Error::InvalidArgument)?;
-        // Its headers are in its first part; the rest is read on first
-        // touch.
-        let mut head = alloc::vec![0u8; len.min(64 << 10) as usize];
-        home.read_at(id, 0, &mut head)
-            .map_err(|_| Error::InvalidArgument)?;
+        let (path, head, id, len) = self.installed_image(which)?;
         let name = SOURCES[which].file;
         let tty = self.files.open_node(crate::files::Node::Tty, false);
         self.files.share(tty, 2);
@@ -296,7 +283,7 @@ impl World {
         let image = Image {
             bytes: &head,
             home: Some(id),
-            len: len as usize,
+            len,
         };
         self.start_program(
             String::from(name),

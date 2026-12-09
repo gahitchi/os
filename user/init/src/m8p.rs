@@ -4,8 +4,13 @@
 
 use core::sync::atomic::Ordering::SeqCst;
 
+use alaya_programs::desktop::{self as dk, role};
+use alaya_programs::files as fs;
 use alaya_programs::linux as lx;
 use alaya_sys::{Caps, Msg, say};
+
+use crate::m6b::{Session, ask};
+use crate::m8d::{log_ends, log_has};
 
 /// What the Linux test program `mem` prints (`user/linux/tests/mem.c`),
 /// on Linux and in Alaya alike.
@@ -56,7 +61,7 @@ fn fnv(b: &[u8]) -> u64 {
     })
 }
 
-pub(crate) fn run(pass: &mut dyn FnMut(&str)) {
+pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     // ---- 144. Memory as big programs use it (step 5a).
     let w = crate::m8f::run_linux_words(lx::MEM);
     assert!(
@@ -95,10 +100,15 @@ pub(crate) fn run(pass: &mut dyn FnMut(&str)) {
 
     // ---- 147. Alaya's own secure downloader (step 5d).
     downloads(pass);
+
+    // ---- 148. Claude Code's rules screen (step 5f). (Claude Code itself,
+    // on GitHub's test machine only, is 149.)
+    rules_screen(x, pass);
 }
 
-/// Check 148 (decision 189), on GitHub's test machine only (boot flag
-/// `claude-code`): the Linux world downloads Claude Code from Anthropic
+/// Check 149 (148 before step 5f; decision 189), on GitHub's test machine
+/// only (boot flag `claude-code`): the Linux world downloads Claude Code
+/// from Anthropic
 /// over the real internet, the way the person chose (decision 185), and
 /// starts it: `claude --version`.
 pub(crate) fn claude_code(pass: &mut dyn FnMut(&str)) {
@@ -206,5 +216,99 @@ fn downloads(pass: &mut dyn FnMut(&str)) {
     );
     pass(
         "the Linux world downloads a program over Alaya's own HTTPS (TLS 1.3, certificate checked, through a redirect), checks its fingerprint, keeps it in Linux home and runs it; a release with a wrong fingerprint is refused",
+    );
+}
+
+/// Check 148 (milestone 8b, step 5f; decision 190): a program Alaya
+/// downloads starts only after the person approved its rules on Alaya's
+/// own screen. On a side copy its work reaches Linux home only if the
+/// person keeps it; directly, it is there at once; "no" starts nothing.
+/// The test publisher's program stands in for Claude Code (same command
+/// name, same way in), so this runs on every machine with the test
+/// internet.
+fn rules_screen(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    if !crate::m8n::TEST_INTERNET.load(SeqCst) {
+        pass("Claude Code's rules screen (skipped: no test internet here)");
+        return;
+    }
+    let slow = 30_000;
+    let ep = x.ep;
+    let person = x.session()[2];
+    let term = x.files_as(person, fs::app_id(role::TERMINAL));
+    let w = x.wait_window(role::TERMINAL);
+    ask(ep, dk::RAISE, &[w]);
+    let screen = || (ask(ep, dk::STATE, &[])[5] >> 48) & 0xf;
+    let me = x.files();
+    let written = || {
+        let docs = me.root(fs::DOCS);
+        let f = me
+            .lookup(docs, "Linux home")
+            .and_then(|h| me.lookup(h, "from-the-side.txt"));
+        let mut b = [0u8; 64];
+        let n = f.and_then(|f| me.read_at(f, 0, &mut b)).unwrap_or(0);
+        &b[..n] == b"written by the test program\n"
+    };
+    assert!(!written(), "Linux home had the test file before the check");
+    // The rules come first, on Alaya's screen; nothing runs yet.
+    assert!(
+        x.keys("claude write{enter}", || screen() == 6, slow),
+        "the rules did not show"
+    );
+    assert!(
+        log_ends(&term, "[exit 0]\n"),
+        "something ran before the rules were approved"
+    );
+    // A side copy (the first choice): it runs, and Alaya's checks show.
+    assert!(
+        x.keys("{enter}", || screen() == 3, slow),
+        "the side copy's result did not show"
+    );
+    assert!(
+        log_has(&term, "home: wrote a file\ngoodbye\n[exit 0]\n"),
+        "the program did not run on the side copy"
+    );
+    assert!(
+        !written(),
+        "the side copy's work reached Linux home before it was kept"
+    );
+    // Thrown away: Linux home stays as it was.
+    assert!(
+        x.keys("t", || screen() == 0, slow),
+        "throwing the work away did not close the result"
+    );
+    assert!(!written(), "work thrown away reached Linux home");
+    // Again, and kept this time.
+    assert!(
+        x.keys("claude write{enter}", || screen() == 6, slow),
+        "the rules did not show a second time"
+    );
+    assert!(
+        x.keys("{enter}", || screen() == 3, slow) && x.keys("{enter}", || screen() == 0, slow),
+        "the second side copy's work was not kept"
+    );
+    assert!(written(), "kept work is not in Linux home");
+    // "No" starts nothing.
+    assert!(
+        x.keys("claude{enter}", || screen() == 6, slow)
+            && x.keys(
+                "{escape}",
+                || log_ends(&term, "You said no: it did not start.\n[exit 126]\n"),
+                slow
+            ),
+        "saying no did not stop it"
+    );
+    // Directly: no side copy, no result to settle.
+    assert!(
+        x.keys("claude write{enter}", || screen() == 6, slow)
+            && x.keys(
+                "{down}{enter}",
+                || log_ends(&term, "home: wrote a file\ngoodbye\n[exit 0]\n"),
+                slow
+            ),
+        "the program did not run directly"
+    );
+    assert!(screen() == 0, "a direct run left a result to settle");
+    pass(
+        "a program Alaya downloads (as Claude Code) starts only after you approve its rules on Alaya's own screen: on a side copy its work reaches Linux home only when you keep it, thrown away it never does, directly it is there at once, and \"no\" starts nothing",
     );
 }

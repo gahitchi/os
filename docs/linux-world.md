@@ -456,7 +456,7 @@ certificate, the server said no, wrong size, wrong fingerprint...).
 
 `cargo xtask test --claude-code` (GitHub's test machine; job "Claude Code
 inside Alaya") boots with 8 GiB of memory, a 4 GiB disk and a 2 GiB
-stick and the boot flag `claude-code`. After the other checks, check 148
+stick and the boot flag `claude-code`. After the other checks, check 149
 asks the world for `lx::INSTALL` of Claude Code (the real internet: the
 test names server then also answers real names) and runs it with
 `--version`. Big programs need: page tables that grow (`SPACE_ASSIGN`
@@ -470,7 +470,38 @@ know, and prints a crashed thread's pc, its place in the program's file
 and its registers (the kernel now lets the world read the registers of a
 thread whose fault waits for an answer).
 
+## Claude Code's rules screen (step 5f, decision 190)
+
+`claude` typed in the terminal is not in `/bin`: it is a program Alaya
+downloads (`lx::PROGRAMS`, the same order as `install::SOURCES`). The
+world answers the terminal's `T_START` with `T_RULES` and a ticket, and
+asks the desktop (`dk::PROGRAM_RULES`, `program_rules::ASK`; the world
+is an app, role `LINUX`) to show the program's rules over the terminal's
+window (`rules.rs`). The person picks how its work is kept:
+
+- **On a side copy** (the first row, recommended): the world saves what
+  it holds of Linux home, then asks `SIDE_START`, and the desktop starts
+  the Linux world's job with Linux home as its folder (the same jobs as
+  in `jobs-with-rules.md`). Everything Linux programs write there goes to
+  the copy; private files in it are invisible. When the session ends the
+  world says the job is done and asks `DONE`: Alaya's checks show over the
+  terminal, and the person keeps the work (Enter) or throws it away (T).
+  The world then reads Linux home again once the job is settled.
+- **Directly**: as for any Linux program, every change is a version in
+  the person's history, with undo.
+
+The terminal hears `job_event::PROGRAM_OK` (or `PROGRAM_NO`) with the
+ticket and sends the same line again with the ticket; the world starts
+the program only after the desktop confirms (`TAKE`) that exactly this
+ticket was approved, once. When it is not on the computer yet, the world
+fetches it first (the newest version in Linux home is found again after
+Alaya restarts). Check 148 runs the test publisher's program (it has
+the same command name) through all of it: a side copy thrown away, one
+kept, "no", and directly.
+
 ## Next
 
 Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
-Claude Code itself starts (step 5e), then its rules screen (step 5f).
+after the rules screen, connections to places not on the list are held
+and asked about (decision 173), and a real Claude Code session is tried
+on GitHub's test machine.

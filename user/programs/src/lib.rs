@@ -1222,6 +1222,32 @@ pub mod desktop {
     /// out on now (it learns of a new one a moment after the screen
     /// card).
     pub const SCREENS: u64 = 46;
+    /// PROGRAM_RULES (the Linux world only; milestone 8b, step 5f): a
+    /// program Alaya downloads for the Linux world, such as Claude Code,
+    /// was asked for in the terminal. Word 0 = what ([`program_rules`]).
+    /// ASK: ticket, which ([`super::linux::PROGRAMS`]), on this computer
+    /// (1) or still to fetch (0), the terminal's window → status: Alaya
+    /// shows the person its rules, and the terminal hears back as a JOB
+    /// event ([`job_event::PROGRAM_OK`] or [`job_event::PROGRAM_NO`],
+    /// the ticket in the event's word). TAKE: ticket, which → status, how it
+    /// works ([`program_rules::SIDE`] or [`program_rules::DIRECT`]): the
+    /// world asks before it starts it (the terminal only carries the
+    /// ticket, so it cannot approve anything itself). SIDE_START → status:
+    /// after a TAKE that said side copy (and once the world saved what it
+    /// held), the desktop starts the Linux world's job on Linux home. DONE:
+    /// the terminal's window → status: a side copy's program ended, show
+    /// what Alaya's checks found.
+    pub const PROGRAM_RULES: u64 = 47;
+    pub mod program_rules {
+        pub const ASK: u64 = 0;
+        pub const TAKE: u64 = 1;
+        pub const SIDE_START: u64 = 2;
+        pub const DONE: u64 = 3;
+        /// On a side copy of Linux home: kept or thrown away at the end.
+        pub const SIDE: u64 = 1;
+        /// Directly in Linux home: each change in the history, with undo.
+        pub const DIRECT: u64 = 2;
+    }
     pub mod reader_role {
         pub const WINDOW: u64 = 0;
         pub const LABEL: u64 = 1;
@@ -1260,6 +1286,11 @@ pub mod desktop {
         pub const KEPT: u64 = 3;
         /// The work was thrown away.
         pub const THROWN: u64 = 4;
+        /// The person approved a Linux program's rules (step 5f): the
+        /// event's word is the ticket, then how it works.
+        pub const PROGRAM_OK: u64 = 5;
+        /// The person said no to a Linux program's rules.
+        pub const PROGRAM_NO: u64 = 6;
     }
     pub mod undo_by {
         /// The last action (as Alaya key + Z).
@@ -1712,7 +1743,8 @@ pub mod linux {
     /// Start the command line put together so far (a program in `/bin`
     /// and its arguments, split at spaces) in a new terminal pair of
     /// word 0 columns and word 1 rows. Answer [`T_OK`] with the session
-    /// in word 0, or [`T_NOT_FOUND`], [`BUSY`] or [`BAD`].
+    /// in word 0, or [`T_NOT_FOUND`], [`BUSY`] or [`BAD`]. A program
+    /// Alaya downloads answers [`T_RULES`] first.
     pub const T_START: u64 = 17;
     /// Type into session word 0: word 1 = how many bytes (up to 32), the
     /// bytes from word 2 on. Answer [`T_OK`], word 0 = bytes taken.
@@ -1730,6 +1762,44 @@ pub mod linux {
     pub const T_RESET: u64 = 22;
     pub const T_OK: u64 = 0;
     pub const T_NOT_FOUND: u64 = 5;
+    /// [`T_START`] answer for a program Alaya downloads (milestone 8b,
+    /// step 5f): it starts only after the person approved its rules.
+    /// Word 0 = the ticket: the terminal waits for the desktop's
+    /// `PROGRAM_OK` event with it, then sends the same line again with
+    /// [`T_START`] words 2 and 3 = its window and the ticket.
+    pub const T_RULES: u64 = 6;
+    /// A program Alaya downloads, as the rules screen tells of it
+    /// (indexed like [`CLAUDE_CODE`] and [`TEST_DOWNLOAD`]).
+    pub struct Program {
+        /// The name the terminal knows it by.
+        pub command: &'static str,
+        pub name: &'static str,
+        pub maker: &'static str,
+        /// About how big its file is, in MB (fetched on first use).
+        pub size_mb: u64,
+        /// Where its maker says it connects, and why.
+        pub connects: &'static [&'static str],
+        /// What Alaya turns off in it.
+        pub turned_off: &'static str,
+    }
+    pub const PROGRAMS: [Program; 2] = [
+        Program {
+            command: "claude",
+            name: "Claude Code",
+            maker: "Anthropic",
+            size_mb: 390,
+            connects: &["api.anthropic.com: Anthropic's service, where your requests go"],
+            turned_off: "its own updates (Alaya fetches new versions) and its extra reports",
+        },
+        Program {
+            command: "claude",
+            name: "the test program",
+            maker: "the test publisher",
+            size_mb: 1,
+            connects: &[],
+            turned_off: "nothing",
+        },
+    ];
     /// Bytes in a [`T_READ`] answer and a [`T_TYPE`] or [`T_ADD`] request.
     pub const T_READ_MAX: usize = 40;
     pub const T_TYPE_MAX: usize = 32;

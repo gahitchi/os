@@ -37,6 +37,17 @@ pub struct Session {
     job: Option<usize>,
     /// How it ended (exit code, 128 + signal), once it did.
     pub code: Option<u64>,
+    /// On a side copy of Linux home (step 5f).
+    side: bool,
+    /// The terminal app's window.
+    window: u64,
+}
+
+/// What starting a command line did.
+pub enum Started {
+    Session(u64),
+    /// A program Alaya downloads: the person sees its rules first.
+    Rules(u64),
 }
 
 /// The terminal app's sessions and the command line it is putting
@@ -66,8 +77,9 @@ impl World {
             }
             lx::T_START => {
                 let line = core::mem::take(&mut self.windows.line);
-                match self.start_session(&line, w[0], w[1]) {
-                    Ok(id) => ok(&[id]),
+                match self.start_session(&line, w[0], w[1], w[2], w[3]) {
+                    Ok(Started::Session(id)) => ok(&[id]),
+                    Ok(Started::Rules(ticket)) => Msg::new(lx::T_RULES, &[ticket]),
                     Err(Some(Error::NoMemory)) => Msg::new(lx::BUSY, &[]),
                     Err(Some(_)) => Msg::new(lx::BAD, &[]),
                     Err(None) => Msg::new(lx::T_NOT_FOUND, &[]),
@@ -125,36 +137,69 @@ impl World {
         self.windows.sessions.iter().position(|s| s.id == id)
     }
 
-    /// Start `line` (a program in `/bin`, then its arguments) in a new
-    /// terminal pair. `Err(None)`: no such program.
-    fn start_session(&mut self, line: &[u8], cols: u64, rows: u64) -> Result<u64, Option<Error>> {
+    /// Start `line` (a program in `/bin`, or one Alaya downloads, then its
+    /// arguments) in a new terminal pair. `Err(None)`: no such program. A
+    /// downloaded program answers [`Started::Rules`] until the terminal
+    /// comes back with the ticket the person approved (step 5f).
+    fn start_session(
+        &mut self,
+        line: &[u8],
+        cols: u64,
+        rows: u64,
+        window: u64,
+        ticket: u64,
+    ) -> Result<Started, Option<Error>> {
         let text = core::str::from_utf8(line).map_err(|_| Some(Error::InvalidArgument))?;
         let argv: Vec<String> = text.split_whitespace().map(String::from).collect();
         let first = argv.first().ok_or(Some(Error::InvalidArgument))?;
-        let name = first.strip_prefix("/bin/").unwrap_or(first);
-        let image = files::program(name).ok_or(None)?;
+        let name = String::from(first.strip_prefix("/bin/").unwrap_or(first));
         if self.windows.sessions.len() >= SESSIONS {
             return Err(Some(Error::NoMemory));
         }
+        let mut env: Vec<String> = lx::ENV.iter().map(|s| String::from(*s)).collect();
+        // What the app understands of a terminal's control codes: plain
+        // text, new lines, Backspace, a few colours (it skips the rest).
+        env.push(String::from("TERM=dumb"));
+        let mut head = Vec::new();
+        let (exe, image, home, len, side) = match files::program(&name) {
+            Some(image) => {
+                let mut exe = String::from("/bin/");
+                exe.push_str(&name);
+                (exe, Some(image), None, image.len(), false)
+            }
+            None => {
+                let which = self.program_named(&name).ok_or(None)?;
+                if ticket == 0 {
+                    return self.ask_rules(which, window).map(Started::Rules);
+                }
+                let side = self.rules_taken(which, ticket)?;
+                let (path, h, id, len) = self.installed_image(which).map_err(Some)?;
+                head = h;
+                for x in crate::install::SOURCES[which].env {
+                    if !env.iter().any(|y| y == x) {
+                        env.push(String::from(*x));
+                    }
+                }
+                if side {
+                    // Its work goes to a side copy of Linux home from now.
+                    self.side_copy().map_err(Some)?;
+                }
+                (path, None, Some(id), len, side)
+            }
+        };
         let pty = self.new_window_pty().ok_or(Some(Error::NoMemory))?;
         self.window_size(pty, cols, rows);
         let master = self.files.open_node(Node::PtyMaster(pty), true);
         let slave = self.files.open_node(Node::PtySlave(pty), false);
         self.files.share(slave, 2);
         let fds = alloc::vec![Some(Fd::new(slave, false)); 3];
-        let mut env: Vec<String> = lx::ENV.iter().map(|s| String::from(*s)).collect();
-        // What the app understands of a terminal's control codes: plain
-        // text, new lines, Backspace, a few colours (it skips the rest).
-        env.push(String::from("TERM=dumb"));
-        let mut exe = String::from("/bin/");
-        exe.push_str(name);
         let started = self.start_program(
-            String::from(name),
+            name,
             &exe,
             crate::Image {
-                bytes: image,
-                home: None,
-                len: image.len(),
+                bytes: image.unwrap_or(&head),
+                home,
+                len,
             },
             &argv,
             &env,
@@ -165,6 +210,9 @@ impl World {
             Ok(x) => x,
             Err(e) => {
                 self.files.close(master);
+                if side {
+                    self.side_ended(window);
+                }
                 return Err(Some(e));
             }
         };
@@ -184,9 +232,11 @@ impl World {
             master,
             job: Some(j),
             code: None,
+            side,
+            window,
         });
         say!("terminal session {id}: {text}");
-        Ok(id)
+        Ok(Started::Session(id))
     }
 
     /// Job `j` ended with `code`: its session (if a terminal app's) shows
@@ -213,6 +263,9 @@ impl World {
         }
         let s = self.windows.sessions.remove(s);
         self.files.close(s.master);
+        if s.side {
+            self.side_ended(s.window);
+        }
         say!("terminal session {} closed", s.id);
     }
 
@@ -236,6 +289,9 @@ impl World {
         {
             let s = self.windows.sessions.remove(s);
             self.files.close(s.master);
+            if s.side {
+                self.side_ended(s.window);
+            }
             return (0, b, Some(c));
         }
         (n, b, None)
