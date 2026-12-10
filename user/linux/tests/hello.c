@@ -98,6 +98,24 @@ int main(int argc, char **argv)
             sys1(NR_close, fd);
         rt_puts(n == (long)(sizeof text - 1) ? "home: wrote a file\n" : "home: could not write\n");
     }
+    /* "connect": reach the test internet's line server at 10.0.2.2, a
+     * place not on the test publisher's list (milestone 8b, step 5g:
+     * Alaya holds it and asks the person first). */
+    if (argc > 1 && rt_streq(argv[1], "connect")) {
+        static const unsigned char to[16] = {2, 0, 47001 >> 8, 47001 & 0xff, 10, 0, 2, 2};
+        long s = sys6(NR_socket, 2 /* AF_INET */, 1 /* SOCK_STREAM */, 0, 0, 0, 0);
+        long r = s >= 0 ? sys6(NR_connect, s, (long)to, sizeof to, 0, 0, 0) : s;
+        if (r == 0) {
+            char got[64];
+            sys3(NR_write, s, (long)"hi\n", 3);
+            long n = sys3(NR_read, s, (long)got, sizeof got);
+            rt_puts(n > 0 ? "network: connected, it answered\n" : "network: connected, no answer\n");
+        } else {
+            rt_puts(r == -1 /* EPERM */ ? "network: not permitted\n" : "network: failed\n");
+        }
+        if (s >= 0)
+            sys1(NR_close, s);
+    }
     rt_puts("goodbye\n");
     return 0;
 }

@@ -187,6 +187,15 @@ enum JobStage {
         /// On this computer already (else Alaya fetches it first).
         here: bool,
     },
+    /// A program whose rules the person approved wants a place not on
+    /// its maker's list: its connection waits for the person (decision
+    /// 173; `place` is the name it looked up, or the address).
+    Hold {
+        ticket: u64,
+        which: usize,
+        place: String,
+        port: u16,
+    },
 }
 
 /// The checklist a job's folder may hold: its lines are checked by
@@ -289,6 +298,12 @@ struct Desk {
     program_ok: Option<(u64, u64, u64)>,
     /// The Linux world took a side copy's approval: it may start the job.
     program_side: bool,
+    /// The name of a place a held connection wants, as the Linux world
+    /// sends it in parts.
+    hold_name: Vec<u8>,
+    /// The person's answer to a held connection, until the world takes
+    /// it: ticket, answer ([`dk::program_rules::YES`] or `NO`).
+    hold_answer: Option<(u64, u64)>,
     /// A file handed over from the search box, for an app that is still
     /// starting: (role, the event its window gets).
     hand: Option<(u64, [u64; 5])>,
@@ -454,6 +469,8 @@ fn main(info: &'static StartInfo) -> ! {
         job: None,
         program_ok: None,
         program_side: false,
+        hold_name: Vec::new(),
+        hold_answer: None,
         hand: None,
         groups_of: Vec::new(),
         groups: Vec::new(),
@@ -2601,6 +2618,87 @@ impl Desk {
                     }
                 }
             }
+            pr::HOLD_NAME => {
+                let (at, n) = (w[1] as usize, (w[2] as usize).min(24));
+                if at == 0 {
+                    self.hold_name.clear();
+                }
+                if at != self.hold_name.len() || at + n > pr::NAME_MAX {
+                    return bad;
+                }
+                let mut b = [0u8; 24];
+                lx::unpack(&w[3..6], &mut b[..n]);
+                self.hold_name.extend_from_slice(&b[..n]);
+                [dk::OK, 0, 0, 0, 0, 0]
+            }
+            pr::HOLD => {
+                // One screen at a time: the world asks again later.
+                let which = w[2] as usize;
+                if which >= lx::PROGRAMS.len()
+                    || self.pick.is_some()
+                    || self.ask.is_some()
+                    || self.job.is_some()
+                {
+                    return bad;
+                }
+                let place =
+                    String::from_utf8_lossy(&core::mem::take(&mut self.hold_name)).into_owned();
+                let place = if place.is_empty() {
+                    let b = (w[3] as u32).to_be_bytes();
+                    alloc::format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
+                } else {
+                    place
+                };
+                let win = self
+                    .wins
+                    .iter()
+                    .find(|x| u64::from(x.id) == w[5] && x.owner == role::TERMINAL)
+                    .map_or(0, |x| x.id);
+                say!(
+                    "{} wants {place} port {}: not on its list, asking you",
+                    lx::PROGRAMS[which].name,
+                    w[4]
+                );
+                self.hold_answer = None;
+                self.job = Some(JobScreen {
+                    win,
+                    role: role::LINUX,
+                    chosen: 0,
+                    stage: JobStage::Hold {
+                        ticket: w[1],
+                        which,
+                        place,
+                        port: w[4] as u16,
+                    },
+                });
+                self.damage_all();
+                [dk::OK, 0, 0, 0, 0, 0]
+            }
+            pr::HELD => {
+                if let Some((t, answer)) = self.hold_answer
+                    && t == w[1]
+                {
+                    self.hold_answer = None;
+                    return [dk::OK, answer, 0, 0, 0, 0];
+                }
+                match &self.job {
+                    Some(JobScreen {
+                        stage: JobStage::Hold { ticket, .. },
+                        ..
+                    }) if *ticket == w[1] => [dk::OK, pr::WAITING, 0, 0, 0, 0],
+                    _ => bad,
+                }
+            }
+            pr::HOLD_GONE => {
+                if matches!(
+                    &self.job,
+                    Some(JobScreen { stage: JobStage::Hold { ticket, .. }, .. }) if *ticket == w[1]
+                ) {
+                    self.job = None;
+                    self.damage_all();
+                }
+                [dk::OK, 0, 0, 0, 0, 0]
+            }
             pr::DONE => {
                 // What Alaya's checks found, over the terminal's window if
                 // it is still there.
@@ -2645,6 +2743,7 @@ impl Desk {
                 JobStage::Folder(_) => 1,
                 JobStage::Rules { .. } => 2,
                 JobStage::Program { .. } => 6,
+                JobStage::Hold { .. } => 7,
                 JobStage::Result { conflicts, .. } if !conflicts.is_empty() => 5,
                 JobStage::Result { report, .. } if report.passed => 3,
                 JobStage::Result { .. } => 4,
@@ -2663,6 +2762,21 @@ impl Desk {
             }
             (JobStage::Program { .. }, Key::Up) => j.chosen = 0,
             (JobStage::Program { .. }, Key::Down) => j.chosen = 1,
+            (
+                JobStage::Hold {
+                    ticket,
+                    which,
+                    place,
+                    ..
+                },
+                Key::Escape,
+            ) => {
+                say!("{}: you did not allow {place}", lx::PROGRAMS[*which].name);
+                let ticket = *ticket;
+                self.job = None;
+                self.hold_answer = Some((ticket, dk::program_rules::NO));
+                self.damage_all();
+            }
             (JobStage::Program { ticket, which, .. }, Key::Escape) => {
                 let (win, ticket, which) = (j.win, *ticket, *which);
                 self.job = None;
@@ -2822,6 +2936,18 @@ impl Desk {
                     j.win,
                     [event::JOB, dk::job_event::PROGRAM_OK, ticket, how, 0],
                 );
+            }
+            JobStage::Hold {
+                ticket,
+                which,
+                place,
+                ..
+            } => {
+                say!(
+                    "{}: you allowed {place} for this run",
+                    lx::PROGRAMS[which].name
+                );
+                self.hold_answer = Some((ticket, dk::program_rules::YES));
             }
             JobStage::Result { report, conflicts } => {
                 if !report.passed && !deliberate {
@@ -2985,12 +3111,12 @@ impl Desk {
                 ];
                 if p.connects.is_empty() {
                     rows.push(String::from(
-                        "Connects to: nothing its maker names   ·   every connection is in your history",
+                        "Connects to: nothing its maker names   ·   anywhere it tries waits for your yes; all in your history",
                     ));
                 }
                 for c in p.connects {
                     rows.push(alloc::format!(
-                        "Connects to {c}   ·   from its maker; every connection is in your history"
+                        "Connects to {c}   ·   from its maker; anywhere else waits for your yes"
                     ));
                 }
                 rows.push(alloc::format!(
@@ -3020,6 +3146,46 @@ impl Desk {
                     ),
                     ok: "Start",
                     no: "Cancel",
+                    field: None,
+                    empty: "",
+                }
+            }
+            JobStage::Hold {
+                which, place, port, ..
+            } => {
+                let p = &lx::PROGRAMS[*which];
+                let listed = if p.connects.is_empty() {
+                    String::from("Its maker names no places it connects to")
+                } else {
+                    let mut l = String::from("Its maker names only: ");
+                    for (k, c) in lx::maker_places(*which).enumerate() {
+                        if k > 0 {
+                            l.push_str(", ");
+                        }
+                        l.push_str(c);
+                    }
+                    l
+                };
+                JobView {
+                    title: alloc::format!("{} wants to connect to {place}", capital(p.name)),
+                    hint: alloc::format!(
+                        "Port {port}. It waits until you answer; nothing has been sent there yet."
+                    ),
+                    rows: alloc::vec![
+                        alloc::format!("{listed}   ·   from its maker"),
+                        String::from(
+                            "Allow: it may reach this place until it ends   ·   in your history, like every connection"
+                        ),
+                        String::from(
+                            "No: it hears \"not permitted\", as from a firewall, and is not asked again this time   ·   enforced"
+                        ),
+                    ],
+                    mark: false,
+                    foot: String::from(
+                        "Alaya holds every place not on the list it was approved with, and asks you.",
+                    ),
+                    ok: "Allow",
+                    no: "No",
                     field: None,
                     empty: "",
                 }

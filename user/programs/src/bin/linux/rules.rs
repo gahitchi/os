@@ -41,7 +41,7 @@ fn version_key(v: &str) -> Vec<u64> {
 }
 
 impl World {
-    fn desktop_call(&self, words: &[u64]) -> [u64; 6] {
+    pub fn desktop_ask(&self, words: &[u64]) -> [u64; 6] {
         alaya_sys::ipc_call(
             self.desktop,
             &Msg::new(dk::PROGRAM_RULES, words),
@@ -88,7 +88,7 @@ impl World {
         self.tickets += 1;
         let ticket = self.tickets;
         let here = u64::from(self.find_installed(which).is_some());
-        let r = self.desktop_call(&[pr::ASK, ticket, which as u64, here, window]);
+        let r = self.desktop_ask(&[pr::ASK, ticket, which as u64, here, window]);
         if r[0] != dk::OK {
             say!("the desktop did not show the rules ({})", r[0]);
             return Err(Some(Error::InvalidArgument));
@@ -100,7 +100,7 @@ impl World {
     /// The desktop's word on `ticket`: whether it works on a side copy.
     /// Refused unless the person approved exactly this.
     pub fn rules_taken(&mut self, which: usize, ticket: u64) -> Result<bool, Option<Error>> {
-        let r = self.desktop_call(&[pr::TAKE, ticket, which as u64]);
+        let r = self.desktop_ask(&[pr::TAKE, ticket, which as u64]);
         if r[0] != dk::OK {
             say!("{}: not approved, not started", lx::PROGRAMS[which].name);
             return Err(Some(Error::InvalidArgument));
@@ -157,7 +157,7 @@ impl World {
         let home = self.home.as_ref().ok_or(Error::InvalidArgument)?;
         home.root().map_err(|_| Error::InvalidArgument)?;
         home.give_all();
-        let r = self.desktop_call(&[pr::SIDE_START]);
+        let r = self.desktop_ask(&[pr::SIDE_START]);
         if r[0] != dk::OK {
             say!("the side copy did not start ({})", r[0]);
             return Err(Error::InvalidArgument);
@@ -176,7 +176,7 @@ impl World {
         };
         home.give_all();
         let _ = home.store().job_done();
-        let r = self.desktop_call(&[pr::DONE, window]);
+        let r = self.desktop_ask(&[pr::DONE, window]);
         say!(
             "Linux home: the side copy's program ended; Alaya checks its work ({})",
             r[0]
