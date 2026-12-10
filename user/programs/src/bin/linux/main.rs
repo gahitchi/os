@@ -32,6 +32,7 @@ extern crate alloc;
 mod calls;
 mod events;
 mod files;
+mod guard;
 mod home;
 mod install;
 mod net;
@@ -348,6 +349,9 @@ struct Job {
     sources: u64,
     /// A trial with a fake internet ("what this app sends", decision 184).
     trial: bool,
+    /// Places an approved program may reach (decision 173): only for a
+    /// program Alaya downloads.
+    guard: Option<guard::Guard>,
 }
 
 pub struct World {
@@ -1220,6 +1224,7 @@ impl World {
             code: None,
             sources: 0,
             trial: false,
+            guard: None,
         });
         let started = (|| {
             let (ut, space) = self.new_memory()?;
@@ -1358,9 +1363,10 @@ impl World {
             }
             self.procs[q] = None;
         }
-        let Some(job) = self.jobs[j].take() else {
+        let Some(mut job) = self.jobs[j].take() else {
             return;
         };
+        self.guard_ended(job.guard.take());
         if !job.line.is_empty() {
             say!(
                 "{}> {}",

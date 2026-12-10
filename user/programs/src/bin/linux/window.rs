@@ -161,11 +161,11 @@ impl World {
         // text, new lines, Backspace, a few colours (it skips the rest).
         env.push(String::from("TERM=dumb"));
         let mut head = Vec::new();
-        let (exe, image, home, len, side) = match files::program(&name) {
+        let (exe, image, home, len, side, guarded) = match files::program(&name) {
             Some(image) => {
                 let mut exe = String::from("/bin/");
                 exe.push_str(&name);
-                (exe, Some(image), None, image.len(), false)
+                (exe, Some(image), None, image.len(), false, None)
             }
             None => {
                 let which = self.program_named(&name).ok_or(None)?;
@@ -184,7 +184,7 @@ impl World {
                     // Its work goes to a side copy of Linux home from now.
                     self.side_copy().map_err(Some)?;
                 }
-                (path, None, Some(id), len, side)
+                (path, None, Some(id), len, side, Some(which))
             }
         };
         let pty = self.new_window_pty().ok_or(Some(Error::NoMemory))?;
@@ -216,6 +216,11 @@ impl World {
                 return Err(Some(e));
             }
         };
+        // Where it may connect: its maker's list, then what the person
+        // allows (decision 173).
+        if let (Some(which), Some(job)) = (guarded, self.jobs[j].as_mut()) {
+            job.guard = Some(crate::guard::Guard::new(which, window));
+        }
         // It leads its own session, and this terminal is its terminal.
         let pid = self.proc(p).pid;
         self.proc_mut(p).ctty = Some(pty);

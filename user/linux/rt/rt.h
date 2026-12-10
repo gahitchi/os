@@ -23,6 +23,7 @@ enum {
     NR_getppid = 110, NR_gettid = 186, NR_futex = 202, NR_rt_sigaction = 13,
     NR_rt_sigprocmask = 14, NR_nanosleep = 35, NR_readlinkat = 267, NR_exit = 60,
     NR_clone = 56, NR_fstat = 5, NR_getpid_ = 39, NR_sched_yield = 24,
+    NR_socket = 41, NR_connect = 42,
 };
 static inline long sys6(long n, long a, long b, long c, long d, long e, long f)
 {
@@ -45,6 +46,7 @@ enum {
     NR_getppid = 173, NR_gettid = 178, NR_futex = 98, NR_rt_sigaction = 134,
     NR_rt_sigprocmask = 135, NR_nanosleep = 101, NR_readlinkat = 78, NR_exit = 93,
     NR_clone = 220, NR_fstat = 80, NR_getpid_ = 172, NR_sched_yield = 124,
+    NR_socket = 198, NR_connect = 203,
 };
 static inline long sys6(long n, long a, long b, long c, long d, long e, long f)
 {

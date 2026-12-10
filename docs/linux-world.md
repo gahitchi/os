@@ -456,7 +456,7 @@ certificate, the server said no, wrong size, wrong fingerprint...).
 
 `cargo xtask test --claude-code` (GitHub's test machine; job "Claude Code
 inside Alaya") boots with 8 GiB of memory, a 4 GiB disk and a 2 GiB
-stick and the boot flag `claude-code`. After the other checks, check 149
+stick and the boot flag `claude-code`. After the other checks, check 150
 asks the world for `lx::INSTALL` of Claude Code (the real internet: the
 test names server then also answers real names) and runs it with
 `--version`. Big programs need: page tables that grow (`SPACE_ASSIGN`
@@ -499,9 +499,31 @@ Alaya restarts). Check 148 runs the test publisher's program (it has
 the same command name) through all of it: a side copy thrown away, one
 kept, "no", and directly.
 
+## Places it may reach (step 5g, decision 191)
+
+Approving the rules also approves the places its maker names
+(`lx::PROGRAMS[..].connects`, each line up to its first colon; Claude
+Code: `api.anthropic.com`). Everything the program, and every program it
+starts, tries to reach is checked against that list (`guard.rs`): a TCP
+connection or a datagram to anywhere else is **held**. The thread that
+asked waits, as for a slow network, and the world asks the desktop to
+show the question over the terminal (`HOLD_NAME` parts, then `HOLD`;
+the world looks at the answer every 100 ms with `HELD`). A place is the
+name the program looked up for that address (every names answer passes
+through the world), or the address itself. **Allow** lets that place
+through until the program ends; **No** answers `EPERM` ("operation not
+permitted"), as a firewall would, and that place is not asked about
+again in the run. The next run asks again. Name lookups themselves go
+through (only to Alaya's own names server). One question is up at a
+time; another place waits its turn. When the program ends while its
+question is up, the world takes it away (`HOLD_GONE`). For now even a
+non-blocking connect waits for the answer.
+
+Check 149 runs the test publisher's program with `connect` (it names no
+places): held, allowed, then held again in the next run and refused.
+
 ## Next
 
-Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
-after the rules screen, connections to places not on the list are held
-and asked about (decision 173), and a real Claude Code session is tried
-on GitHub's test machine.
+Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`): a
+real Claude Code session tried on GitHub's test machine, and handing it
+a private file (decision 64).

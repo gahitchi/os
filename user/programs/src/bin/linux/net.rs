@@ -118,6 +118,11 @@ impl Net {
         }
     }
 
+    /// The name a program looked up for `ip`, if one did.
+    pub fn name_of(&self, ip: u32) -> Option<&str> {
+        self.names.get(&ip).map(String::as_str)
+    }
+
     /// The names server Alaya uses: (address, port).
     pub fn names(&self) -> (u32, u16) {
         let (_, w) = self.ask(n::INFO, &[]);
@@ -330,6 +335,13 @@ impl World {
         if ip >> 24 == 127 {
             return Ans::Now(-ECONNREFUSED);
         }
+        // A place not on an approved program's list waits for the
+        // person (decision 173).
+        if trial.is_none()
+            && let Some(x) = self.guarded(p, ip, port)
+        {
+            return x;
+        }
         let (r, w) = self.nask(trial, n::OPEN, &[n::TCP, u64::from(ip), u64::from(port), 0]);
         if r != n::OK {
             return Ans::Now(if r == n::NOT_UP {
@@ -417,6 +429,10 @@ impl World {
         } else if dest.0 >> 24 == 127 {
             // Nothing answers inside the world yet: the datagram is lost.
             return Ans::Now(data.len() as i64);
+        } else if trial.is_none()
+            && let Some(x) = self.guarded(p, dest.0, dest.1)
+        {
+            return x;
         }
         xfer()[..data.len()].copy_from_slice(data);
         let (r, _) = self.nask(
@@ -715,6 +731,16 @@ impl World {
             .and_then(|s| s.id)
             .and_then(|id| self.status(id))
             .map_or(0, |st| st.waiting)
+    }
+
+    /// What the guard of an approved program says (decision 173): the
+    /// answer for now, or none to go on.
+    fn guarded(&mut self, p: usize, ip: u32, port: u16) -> Option<Ans> {
+        match self.guard(p, ip, port) {
+            crate::guard::Verdict::Go => None,
+            crate::guard::Verdict::Wait => Some(Ans::Wait(Block::Retry)),
+            crate::guard::Verdict::No => Some(Ans::Now(-e::EPERM)),
+        }
     }
 
     /// Remember the names in a names answer that passed through.

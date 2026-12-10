@@ -102,11 +102,14 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     downloads(pass);
 
     // ---- 148. Claude Code's rules screen (step 5f). (Claude Code itself,
-    // on GitHub's test machine only, is 149.)
+    // on GitHub's test machine only, is 150.)
     rules_screen(x, pass);
+
+    // ---- 149. A place not on its list waits for the person (step 5g).
+    held_connection(x, pass);
 }
 
-/// Check 149 (148 before step 5f; decision 189), on GitHub's test machine
+/// Check 150 (148 before step 5f, 149 before step 5g; decision 189), on GitHub's test machine
 /// only (boot flag `claude-code`): the Linux world downloads Claude Code
 /// from Anthropic
 /// over the real internet, the way the person chose (decision 185), and
@@ -311,5 +314,65 @@ fn rules_screen(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     assert!(screen() == 0, "a direct run left a result to settle");
     pass(
         "a program Alaya downloads (as Claude Code) starts only after you approve its rules on Alaya's own screen: on a side copy its work reaches Linux home only when you keep it, thrown away it never does, directly it is there at once, and \"no\" starts nothing",
+    );
+}
+
+/// Check 149 (milestone 8b, step 5g; decisions 173 and 191): a program
+/// whose rules the person approved reaches only the places its maker
+/// names. Anywhere else, its connection waits while Alaya asks the
+/// person: yes lets it through for that run, no answers "not permitted",
+/// and the next run asks again. The test publisher's program names no
+/// places, so its connection to the test internet is held.
+fn held_connection(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    if !crate::m8n::TEST_INTERNET.load(SeqCst) {
+        pass("a held connection (skipped: no test internet here)");
+        return;
+    }
+    let slow = 30_000;
+    let ep = x.ep;
+    let person = x.session()[2];
+    let term = x.files_as(person, fs::app_id(role::TERMINAL));
+    let w = x.wait_window(role::TERMINAL);
+    ask(ep, dk::RAISE, &[w]);
+    let screen = || (ask(ep, dk::STATE, &[])[5] >> 48) & 0xf;
+    // Approved (directly), it tries a place not on its list: held.
+    assert!(
+        x.keys("claude connect{enter}", || screen() == 6, slow)
+            && x.keys("{down}{enter}", || screen() == 7, slow),
+        "a connection to a place not on its list was not held and asked about"
+    );
+    assert!(
+        !log_has(&term, "network: connected"),
+        "the held connection went through before you answered"
+    );
+    // Allowed: it goes through.
+    assert!(
+        x.keys(
+            "{enter}",
+            || log_ends(
+                &term,
+                "network: connected, it answered\ngoodbye\n[exit 0]\n"
+            ),
+            slow
+        ),
+        "an allowed connection did not go through"
+    );
+    assert!(screen() == 0, "the question stayed on the screen");
+    // The next run asks again; no is "not permitted".
+    assert!(
+        x.keys("claude connect{enter}", || screen() == 6, slow)
+            && x.keys("{down}{enter}", || screen() == 7, slow),
+        "the next run was not asked again"
+    );
+    assert!(
+        x.keys(
+            "{escape}",
+            || log_ends(&term, "network: not permitted\ngoodbye\n[exit 0]\n"),
+            slow
+        ),
+        "a connection you said no to was not refused"
+    );
+    pass(
+        "a program whose rules you approved reaches only the places its maker names: anywhere else its connection waits while Alaya asks you, yes lets it through for that run, no is \"not permitted\", and the next run asks again",
     );
 }

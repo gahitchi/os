@@ -1236,13 +1236,33 @@ pub mod desktop {
     /// after a TAKE that said side copy (and once the world saved what it
     /// held), the desktop starts the Linux world's job on Linux home. DONE:
     /// the terminal's window → status: a side copy's program ended, show
-    /// what Alaya's checks found.
+    /// what Alaya's checks found. HOLD_NAME: where in the name, how many
+    /// bytes (up to 24), the bytes → status: part of the name of a place
+    /// an approved program wants to reach. HOLD: ticket, which, the
+    /// address, the port, the terminal's window → status: the program
+    /// wants a place not on its maker's list (decision 173); its
+    /// connection is held and Alaya asks the person. HELD: ticket →
+    /// status, the answer ([`program_rules::WAITING`], `YES` or `NO`);
+    /// not the status OK when that question is not up (any more): the
+    /// world asks again. HOLD_GONE: ticket → status: the program ended
+    /// while its question was up, take it away.
     pub const PROGRAM_RULES: u64 = 47;
     pub mod program_rules {
         pub const ASK: u64 = 0;
         pub const TAKE: u64 = 1;
         pub const SIDE_START: u64 = 2;
         pub const DONE: u64 = 3;
+        pub const HOLD_NAME: u64 = 4;
+        pub const HOLD: u64 = 5;
+        pub const HELD: u64 = 6;
+        pub const HOLD_GONE: u64 = 7;
+        /// HELD answers: not answered yet, allowed for this run, not
+        /// allowed.
+        pub const WAITING: u64 = 0;
+        pub const YES: u64 = 1;
+        pub const NO: u64 = 2;
+        /// The longest name a question shows.
+        pub const NAME_MAX: usize = 128;
         /// On a side copy of Linux home: kept or thrown away at the end.
         pub const SIDE: u64 = 1;
         /// Directly in Linux home: each change in the history, with undo.
@@ -1800,6 +1820,16 @@ pub mod linux {
             turned_off: "nothing",
         },
     ];
+    /// The places program `which`'s maker names (each `connects` line up
+    /// to its first colon): all an approved program reaches without
+    /// Alaya asking the person (decision 173).
+    pub fn maker_places(which: usize) -> impl Iterator<Item = &'static str> {
+        PROGRAMS
+            .get(which)
+            .map_or(&[][..], |p| p.connects)
+            .iter()
+            .map(|c| c.split(':').next().unwrap_or("").trim())
+    }
     /// Bytes in a [`T_READ`] answer and a [`T_TYPE`] or [`T_ADD`] request.
     pub const T_READ_MAX: usize = 40;
     pub const T_TYPE_MAX: usize = 32;
