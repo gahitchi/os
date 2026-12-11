@@ -502,16 +502,18 @@ impl World {
         0
     }
 
-    /// madvise: MADV_DONTNEED (and MADV_FREE) give back what the pages
-    /// held: they read as zeros next time, as on Linux for private memory.
-    /// Other advice changes nothing.
+    /// madvise: MADV_DONTNEED gives back what the pages held: they read
+    /// as zeros next time, as on Linux for private memory. MADV_FREE
+    /// keeps them as they are (step 5h): Linux frees such pages only
+    /// later, under memory pressure, and a write after the call keeps
+    /// the page; zeroing at once lost what another thread was writing
+    /// there. Other advice changes nothing.
     fn madvise(&mut self, p: usize, addr: u64, len: u64, advice: u64) -> i64 {
         const DONTNEED: u64 = 4;
-        const FREE: u64 = 8;
         if !addr.is_multiple_of(PAGE) {
             return -e::EINVAL;
         }
-        if advice == DONTNEED || advice == FREE {
+        if advice == DONTNEED {
             let end = addr.saturating_add(len).min(LIMIT);
             let have: Vec<u64> = self
                 .proc(p)
