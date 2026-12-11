@@ -429,12 +429,6 @@ impl World {
         if s.is_empty() {
             s.push('/');
         }
-        // `/tmp` is a folder in Linux home (step 5h): programs that keep
-        // their scratch files there (Claude Code does) find a place
-        // they may write.
-        if s == "/tmp" || s.starts_with("/tmp/") {
-            s.replace_range(..4, "/home/.tmp");
-        }
         s
     }
 
@@ -566,7 +560,7 @@ impl World {
         let mut add = |n: &str, t: u8| v.push((String::from(n), t));
         match path {
             "/" => {
-                for d in ["bin", "dev", "home", "lib", "proc", "tmp"] {
+                for d in ["bin", "dev", "home", "lib", "proc"] {
                     add(d, 4);
                 }
             }

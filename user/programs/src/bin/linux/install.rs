@@ -85,7 +85,9 @@ pub const SESSION_ARGS: [&str; 6] = [
     "--output-format",
     "text",
 ];
-pub const SESSION_ENV: [&str; 3] = [
+pub const SESSION_ENV: [&str; 4] = [
+    // Its scratch files (`<TMPDIR>/claude-<uid>`): the world has no /tmp.
+    "TMPDIR=/home",
     "ANTHROPIC_BASE_URL=http://10.0.2.2:47080",
     "ANTHROPIC_API_KEY=alaya-test-key-not-a-secret",
     "SHELL=/bin/bash",
