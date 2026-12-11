@@ -85,7 +85,10 @@ pub const SESSION_ARGS: [&str; 6] = [
     "--output-format",
     "text",
 ];
-pub const SESSION_ENV: [&str; 3] = [
+pub const SESSION_ENV: [&str; 4] = [
+    // Its scratch folder by its real name: it refuses one whose path
+    // leads elsewhere (`/tmp` is Linux home's `.tmp`).
+    "CLAUDE_CODE_TMPDIR=/home/.tmp",
     "ANTHROPIC_BASE_URL=http://10.0.2.2:47080",
     "ANTHROPIC_API_KEY=alaya-test-key-not-a-secret",
     "SHELL=/bin/bash",
