@@ -167,21 +167,57 @@ fn decide(body: &str) -> Answer {
             end_at -= 1;
         }
         let back = &body[at..end_at];
+        // Claude Code's own notes (with --debug), read after a wrong
+        // step: first how long they are, then their last lines.
+        let notes = body.find("/home/.claude/debug/").map(|i| {
+            let p: String = body[i..]
+                .chars()
+                .take_while(|c| *c != '"' && *c != '\\')
+                .collect();
+            p
+        });
         if body.contains("\"toolu_alaya_99\"") {
-            // The answer to the look at Claude Code's own notes: show
-            // what it says about the step that went wrong.
             let whole = &body[at..(at + cut).min(body.len())];
+            let mut shown = 0;
             for line in whole.split("\\n").filter(|l| {
-                ["pin", "refus", "ERROR", "WARN", "swap"]
-                    .iter()
-                    .any(|w| l.contains(w))
+                [
+                    "pin", "refus", "ERROR", "WARN", "swap", "rror", "Shell", "output",
+                ]
+                .iter()
+                .any(|w| l.contains(w))
             }) {
                 let line: String = line.chars().take(600).collect();
                 eprintln!("xtask: model stand-in: its notes: {line}");
+                shown += 1;
+            }
+            if shown == 0 {
+                let s: String = whole.chars().take(1500).collect();
+                eprintln!("xtask: model stand-in: its notes (all): {s}");
             }
             return Answer::Text(
                 "Alaya session: a step went wrong (its notes are in the log).".into(),
             );
+        }
+        if body.contains("\"toolu_alaya_98\"")
+            && let Some(path) = &notes
+        {
+            let lines = back
+                .find(" lines")
+                .and_then(|i| {
+                    let digits: String = back[..i]
+                        .chars()
+                        .rev()
+                        .take_while(char::is_ascii_digit)
+                        .collect();
+                    digits.chars().rev().collect::<String>().parse::<u64>().ok()
+                })
+                .unwrap_or(400);
+            let input = format!(
+                "{{\"file_path\":{},\"offset\":{},\"limit\":200}}",
+                js(path),
+                lines.saturating_sub(200).max(1)
+            );
+            return Answer::Tool(99, "Read", input);
         }
         let want = steps.get(done - 1).map_or(&[][..], |s| s.expect);
         if let Some(missing) = want.iter().find(|w| !back.contains(*w)) {
@@ -193,7 +229,11 @@ fn decide(body: &str) -> Answer {
                 let id: String = back[i + 19..].chars().take(36).collect();
                 if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
                     let path = format!("/home/.claude/debug/{id}.txt");
-                    return Answer::Tool(99, "Read", obj(&[("file_path", &path)]));
+                    let input = format!(
+                        "{{\"file_path\":{},\"offset\":1000000,\"limit\":1}}",
+                        js(&path)
+                    );
+                    return Answer::Tool(98, "Read", input);
                 }
             }
             return Answer::Text(format!(
