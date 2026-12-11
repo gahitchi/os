@@ -546,6 +546,13 @@ tools (Claude Code's side questions) are answered "ok" and logged with
 their start. The check passes when Claude Code ends with 0 and prints
 exactly the closing sentence (`m8p::SESSION_SAYS`).
 
+What the session needed from the world: `/tmp` (Claude Code keeps
+scratch files in `/tmp/claude-<uid>`) is now Linux home's `.tmp` folder,
+made with Linux home (`Files::full_path` rewrites the path, `/` lists
+`tmp`); and a bigger heap for the world on big machines (1/32 of its
+memory from 512 MiB, at most 64 MiB; 4 MiB ran out in Claude Code's
+second run). A panic of the Linux world now ends the test run at once.
+
 ## Next
 
 Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
