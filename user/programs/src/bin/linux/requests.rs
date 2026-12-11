@@ -39,6 +39,7 @@ impl World {
             Sys::Lseek => self.lseek(p, a[0], a[1] as i64, a[2]),
             Sys::Fstat => self.fstat(p, a[0], a[1]),
             Sys::Newfstatat => self.stat_path(p, a[0], a[1], a[2], a[3]),
+            Sys::Statx => self.statx(p, a[0], a[1], a[2], a[4]),
             Sys::Access => self.access(p, a[0]),
             Sys::Faccessat => self.access(p, a[1]),
             Sys::Pipe => self.pipe(p, a[0], 0),
@@ -705,6 +706,7 @@ impl World {
                 } else {
                     0
                 },
+                retried: 0,
             });
             Ok::<u64, alaya_sys::Error>(th)
         })();
@@ -774,6 +776,7 @@ impl World {
             } else {
                 0
             },
+            retried: 0,
         });
         if flags & CLONE_CHILD_SETTID != 0 {
             self.put(p, ctid, &(tid as u32).to_le_bytes());

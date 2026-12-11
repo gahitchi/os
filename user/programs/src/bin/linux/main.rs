@@ -320,6 +320,9 @@ pub struct Task {
     /// In a signal handler: the mask to go back to.
     saved_mask: Option<u64>,
     clear_tid: u64,
+    /// The page (plus one) whose fault was last answered "try again"
+    /// because another thread had just been given it.
+    retried: u64,
 }
 
 /// How a request is answered.
@@ -1243,6 +1246,7 @@ impl World {
                 pending: 0,
                 saved_mask: None,
                 clear_tid: 0,
+                retried: 0,
             });
             self.run_thread(t, th, entry, sp)
         })();
@@ -1767,6 +1771,15 @@ fn main(info: &'static StartInfo) -> ! {
             // goes on (milestone 8b, step 5a).
             let page = m.words[2] & !(PAGE - 1);
             if !w.proc(p).pages.contains_key(&page) && w.touch(p, page) {
+                w.task_mut(t).retried = 0;
+                let _ = alaya_sys::reply(rep, &Msg::new(0, &[]));
+                continue;
+            }
+            // Two threads touched the same new page at once: the other
+            // one was given it first. Try again, once; a second fault
+            // there is the program's own.
+            if w.proc(p).pages.contains_key(&page) && w.task(t).retried != page + 1 {
+                w.task_mut(t).retried = page + 1;
                 let _ = alaya_sys::reply(rep, &Msg::new(0, &[]));
                 continue;
             }

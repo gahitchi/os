@@ -1231,6 +1231,69 @@ impl World {
         }
     }
 
+    /// statx (step 5h; Claude Code's engine asks it first): what
+    /// [`Self::stat_path`] finds, in `struct statx`'s layout (the same on
+    /// both processors).
+    pub fn statx(&mut self, p: usize, dirfd: u64, path: u64, flags: u64, buf: u64) -> i64 {
+        let size = crate::calls::STAT.0;
+        let Some(out) = self.bytes(p, buf, 256) else {
+            return -e::EFAULT;
+        };
+        let saved: Vec<u8> = out[..size].to_vec();
+        let r = self.stat_path(p, dirfd, path, buf, flags);
+        let st: Vec<u8> = out[..size].to_vec();
+        out[..size].copy_from_slice(&saved);
+        if r != 0 {
+            return r;
+        }
+        let u32_at = |o: usize| u32::from_le_bytes(st[o..o + 4].try_into().unwrap());
+        let u64_at = |o: usize| u64::from_le_bytes(st[o..o + 8].try_into().unwrap());
+        let (_, o_mode, o_size, _) = crate::calls::STAT;
+        let (o_nlink, wide) = crate::calls::STAT_NLINK;
+        let nlink = if wide {
+            u64_at(o_nlink) as u32
+        } else {
+            u32_at(o_nlink)
+        };
+        let uid = crate::calls::STAT_UID;
+        let len = u64_at(o_size);
+        let mut x = [0u8; 256];
+        // STATX_BASIC_STATS: type, mode, links, owner, times, inode,
+        // size, blocks.
+        x[0..4].copy_from_slice(&0x7ffu32.to_le_bytes());
+        x[4..8].copy_from_slice(&4096u32.to_le_bytes());
+        x[16..20].copy_from_slice(&nlink.to_le_bytes());
+        x[20..24].copy_from_slice(&u32_at(uid).to_le_bytes());
+        x[24..28].copy_from_slice(&u32_at(uid + 4).to_le_bytes());
+        x[28..30].copy_from_slice(&(u32_at(o_mode) as u16).to_le_bytes());
+        x[32..40].copy_from_slice(&u64_at(8).to_le_bytes());
+        x[40..48].copy_from_slice(&len.to_le_bytes());
+        x[48..56].copy_from_slice(&len.div_ceil(512).to_le_bytes());
+        // Device 0:1, as st_dev.
+        x[140..144].copy_from_slice(&1u32.to_le_bytes());
+        out.copy_from_slice(&x);
+        0
+    }
+
+    /// The name Linux shows for an open file in `/proc/<pid>/fd/<n>`.
+    fn node_name(&self, node: &Node) -> String {
+        match node {
+            Node::File { path, .. } | Node::Home { path, .. } | Node::Dir(path) => path.clone(),
+            Node::Tty => String::from("/dev/tty"),
+            Node::Null => String::from("/dev/null"),
+            Node::PtyMaster(_) => String::from("/dev/ptmx"),
+            Node::PtySlave(id) => {
+                let index = self.files.ptys.get(id).map_or(*id, |x| u64::from(x.index));
+                alloc::format!("/dev/pts/{index}")
+            }
+            Node::PipeRead(id) | Node::PipeWrite(id) => alloc::format!("pipe:[{id}]"),
+            Node::Socket(id) => alloc::format!("socket:[{id}]"),
+            Node::EventFd(_) => String::from("anon_inode:[eventfd]"),
+            Node::TimerFd(_) => String::from("anon_inode:[timerfd]"),
+            Node::Epoll(_) => String::from("anon_inode:[eventpoll]"),
+        }
+    }
+
     pub fn access(&self, p: usize, path: u64) -> i64 {
         let Some(path) = self.cstr(p, path) else {
             return -e::EFAULT;
@@ -1252,7 +1315,16 @@ impl World {
             .strip_prefix("/proc/")
             .and_then(|r| r.strip_suffix("/exe"))
             .and_then(|who| self.proc_named(p, who))
-            .map(|q| self.proc(q).exe.clone());
+            .map(|q| self.proc(q).exe.clone())
+            .or_else(|| {
+                // An open file's name (programs find a folder's whole
+                // path this way, as realpath does).
+                let rest = full.strip_prefix("/proc/")?;
+                let (who, n) = rest.split_once("/fd/")?;
+                let q = self.proc_named(p, who)?;
+                let o = self.ofd(q, n.parse().ok()?)?;
+                Some(self.node_name(&self.files.open[&o].node))
+            });
         let Some(t) = target else {
             return if self.lookup(p, &full).is_ok() {
                 -e::EINVAL
