@@ -77,7 +77,8 @@ pub const SOURCES: [Source; 3] = [
 /// own tools (shell, read, edit) in Linux home, its answers coming from
 /// the test internet's stand-in for Anthropic's service, so no account
 /// or key is needed and nothing leaves the test machine.
-pub const SESSION_ARGS: [&str; 6] = [
+pub const SESSION_ARGS: [&str; 7] = [
+    "--debug",
     "-p",
     "Make the notes in /home/work final and keep the change in git.",
     "--allowedTools",
