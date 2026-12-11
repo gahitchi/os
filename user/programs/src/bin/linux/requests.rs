@@ -452,10 +452,15 @@ impl World {
                 .map(|(&k, _)| k)
                 .collect();
             for page in there {
-                if self.fresh_page(p, page, f).is_err() {
+                // Filled before the program sees it again (as in
+                // `touch`).
+                if self.fresh_page(p, page, crate::NO_ACCESS).is_err() {
                     return -e::ENOMEM;
                 }
                 self.fill_backed(p, page);
+                if self.protect_page(p, page, f).is_err() {
+                    return -e::ENOMEM;
+                }
             }
             return base as i64;
         }

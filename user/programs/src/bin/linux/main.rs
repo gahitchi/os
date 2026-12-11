@@ -593,7 +593,19 @@ impl World {
         }
         match self.lazy_flags(p, page) {
             Some(f) if f != NO_ACCESS => {
-                if let Err(e) = self.map_page(p, page, f) {
+                // A page with bytes of a file is filled before the
+                // program can see it (step 5h): mapped at once, another
+                // of its threads read zeros there while this one waited
+                // for the file (Claude Code's engine crashed on such a
+                // pointer).
+                let backed = self
+                    .proc(p)
+                    .backed
+                    .range(..page + PAGE)
+                    .next_back()
+                    .is_some_and(|(_, (end, _, _))| *end > page);
+                let first = if backed { NO_ACCESS } else { f };
+                if let Err(e) = self.map_page(p, page, first) {
                     say!(
                         "{}: no page at {page:#x} on first touch: {e:?} (the world has {} KiB free)",
                         self.proc(p).name,
@@ -601,7 +613,13 @@ impl World {
                     );
                     return false;
                 }
-                self.fill_backed(p, page);
+                if backed {
+                    self.fill_backed(p, page);
+                    if let Err(e) = self.protect_page(p, page, f) {
+                        say!("{}: page at {page:#x} not opened: {e:?}", self.proc(p).name);
+                        return false;
+                    }
+                }
                 true
             }
             _ => false,
