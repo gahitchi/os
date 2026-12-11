@@ -7,6 +7,7 @@
 //! curl for the Linux test programs and their C library (musl).
 
 mod bundles;
+mod model;
 mod musl;
 mod ports;
 mod testnet;

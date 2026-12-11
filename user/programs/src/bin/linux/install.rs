@@ -72,6 +72,27 @@ pub const SOURCES: [Source; 3] = [
     },
 ];
 
+/// Claude Code's scripted working session (milestone 8b, step 5h;
+/// decision 192): one task given on its command line, worked with its
+/// own tools (shell, read, edit) in Linux home, its answers coming from
+/// the test internet's stand-in for Anthropic's service, so no account
+/// or key is needed and nothing leaves the test machine.
+pub const SESSION_ARGS: [&str; 6] = [
+    "-p",
+    "Make the notes in /home/work final and keep the change in git.",
+    "--allowedTools",
+    "Bash,Read,Edit",
+    "--output-format",
+    "text",
+];
+pub const SESSION_ENV: [&str; 3] = [
+    "ANTHROPIC_BASE_URL=http://10.0.2.2:47080",
+    "ANTHROPIC_API_KEY=alaya-test-key-not-a-secret",
+    "SHELL=/bin/bash",
+];
+/// Where the session works.
+pub const SESSION_DIR: &str = "/home";
+
 /// The test internet's root certificate (`tls/testdata`): trusted only
 /// for the test program.
 const TEST_ROOT: &[u8] = include_bytes!("../../../../../tls/testdata/test-root.der");
@@ -264,8 +285,15 @@ impl World {
 
     /// Run the program source `which` installed, as a job answered to
     /// `asker` when it ends (like a test program).
-    pub fn start_installed(&mut self, which: usize, asker: u64) -> Result<usize, Error> {
-        if self.installed.get(which).is_none_or(Option::is_none) {
+    pub fn start_installed(
+        &mut self,
+        which: usize,
+        session: bool,
+        asker: u64,
+    ) -> Result<usize, Error> {
+        if self.installed.get(which).is_none_or(Option::is_none)
+            || (session && which != lx::CLAUDE_CODE as usize)
+        {
             return Err(Error::InvalidArgument);
         }
         let (path, head, id, len) = self.installed_image(which)?;
@@ -274,10 +302,16 @@ impl World {
         self.files.share(tty, 2);
         let fds = alloc::vec![Some(crate::files::Fd::new(tty, false)); 3];
         let mut argv = alloc::vec![String::from(name)];
-        argv.extend(SOURCES[which].args.iter().map(|s| String::from(*s)));
+        let (args, more): (&[&str], &[&str]) = if session {
+            (&SESSION_ARGS, &SESSION_ENV)
+        } else {
+            (SOURCES[which].args, &[])
+        };
+        argv.extend(args.iter().map(|s| String::from(*s)));
         let env: alloc::vec::Vec<String> = lx::ENV
             .iter()
             .chain(SOURCES[which].env)
+            .chain(more)
             .map(|s| String::from(*s))
             .collect();
         let image = Image {
@@ -294,6 +328,11 @@ impl World {
             fds,
             Some(asker),
         )
-        .map(|(j, _)| j)
+        .map(|(j, p)| {
+            if session {
+                self.proc_mut(p).cwd = String::from(SESSION_DIR);
+            }
+            j
+        })
     }
 }

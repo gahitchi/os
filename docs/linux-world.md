@@ -522,8 +522,32 @@ non-blocking connect waits for the answer.
 Check 149 runs the test publisher's program with `connect` (it names no
 places): held, allowed, then held again in the next run and refused.
 
+## Claude Code's first working session (step 5h, decision 192)
+
+On GitHub's test machine (`--claude-code`), check 151 follows check 150:
+init asks the world for `lx::RUN_INSTALLED` with word 1 =
+`lx::SESSION`. The world starts Claude Code in `/home` with
+`install::SESSION_ARGS` (`-p "<task>" --allowedTools Bash,Read,Edit
+--output-format text`) and `SESSION_ENV`: `ANTHROPIC_BASE_URL` points at
+the test internet's stand-in for Anthropic's service
+(`xtask/src/model.rs`, plain HTTP on 10.0.2.2:47080), with a made-up
+key, and `SHELL=/bin/bash`.
+
+The stand-in speaks just enough of the Messages API (streamed and
+whole answers, `count_tokens`; anything else is "not found" and logged)
+to play a script. Each answer is chosen by how many tool results Claude
+Code has sent back: a shell command (bash builtins and git only, the
+commands Alaya's `/bin` has) makes `/home/work` a git folder with
+`notes.txt`; read it; edit "draft" to "final"; commit and show the
+result; then a closing sentence. Before each next step it checks the
+newest tool result for what that step must have produced; a wrong one
+ends the session with a sentence naming the step. Requests without
+tools (Claude Code's side questions) are answered "ok" and logged with
+their start. The check passes when Claude Code ends with 0 and prints
+exactly the closing sentence (`m8p::SESSION_SAYS`).
+
 ## Next
 
-Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`): a
-real Claude Code session tried on GitHub's test machine, and handing it
-a private file (decision 64).
+Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
+handing it a private file (decision 64), and a session with Anthropic's
+real service by hand.

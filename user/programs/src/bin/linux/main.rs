@@ -1704,7 +1704,7 @@ fn main(info: &'static StartInfo) -> ! {
             continue;
         }
         if m.badge == 0 && label == lx::RUN_INSTALLED {
-            match w.start_installed(m.words[0] as usize, rep) {
+            match w.start_installed(m.words[0] as usize, m.words[1] == lx::SESSION, rep) {
                 Ok(_) => rep = w.new_rep(),
                 Err(Error::NoMemory) => {
                     let _ = alaya_sys::reply(rep, &Msg::new(lx::BUSY, &[]));

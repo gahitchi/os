@@ -47,6 +47,11 @@ pub fn start(program: Vec<u8>, real_names: bool) -> bool {
         );
         return false;
     };
+    // With Claude Code: the stand-in for Anthropic's service its
+    // scripted session talks to (step 5h).
+    if real_names {
+        crate::model::start();
+    }
     let program = std::sync::Arc::new(program);
     thread::spawn(move || {
         for conn in releases.incoming().map_while(Result::ok) {
