@@ -258,6 +258,29 @@ impl World {
         let home = self.home.as_mut().unwrap();
         match result {
             Ok(r) => {
+                // What Linux home kept must be what arrived (step 5h):
+                // read it back and check its fingerprint again.
+                let mut sum = alaya_crypto::Sha256::new();
+                let mut buf = alloc::vec![0u8; 64 << 10];
+                let mut off = 0u64;
+                while off < r.size {
+                    match home.read_at(id, off, &mut buf) {
+                        Ok(n) if n > 0 => {
+                            sum.update(&buf[..n]);
+                            off += n as u64;
+                        }
+                        _ => break,
+                    }
+                }
+                if off != r.size || sum.finish() != r.fingerprint {
+                    say!(
+                        "{}: the copy Linux home kept differs from what arrived (read back {off} of {} bytes)",
+                        src.name,
+                        r.size
+                    );
+                    let _ = home.remove(&part, false);
+                    return [10, r.size, 0, secs, 0, 0];
+                }
                 let path = alloc::format!("{}/{}", src.folder, r.version);
                 let _ = home.remove(&path, false);
                 if home.rename(&part, &path) != 0 {

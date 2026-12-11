@@ -621,8 +621,10 @@ impl World {
             .collect();
         for (s, e, f, o) in parts {
             let (from, to) = (s.max(page), e.min(page + PAGE));
-            if let (Some(dst), Some(h)) = (self.bytes(p, from, to - from), self.home.as_ref()) {
-                let _ = h.read_at(f, o + (from - s), dst);
+            if let (Some(dst), Some(h)) = (self.bytes(p, from, to - from), self.home.as_ref())
+                && let Err(x) = h.read_at(f, o + (from - s), dst)
+            {
+                say!("no bytes for the page at {page:#x} from Linux home: {x}");
             }
         }
     }
