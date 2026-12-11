@@ -34,6 +34,8 @@ use crate::{World, e};
 
 /// The folder in the person's documents.
 pub const FOLDER: &str = "Linux home";
+/// The folder in Linux home that Linux programs see as `/tmp`.
+pub const TMP: &str = ".tmp";
 /// Each folder's table of long names.
 const LONG_NAMES: &str = "~long names";
 /// The store's longest name.
@@ -127,6 +129,14 @@ impl Home {
                 Err(st::NOT_FOUND) => self.store.mkdir(docs, FOLDER).map_err(errno)?,
                 Err(x) => return Err(errno(x)),
             };
+            // Linux programs' /tmp lives here (step 5h; `Files::full_path`).
+            match self.store.lookup(f, &stored(TMP)) {
+                Ok(_) => {}
+                Err(st::NOT_FOUND) => {
+                    self.store.mkdir(f, &stored(TMP)).map_err(errno)?;
+                }
+                Err(x) => return Err(errno(x)),
+            }
             self.root.set(f);
         }
         Ok(self.root.get())
