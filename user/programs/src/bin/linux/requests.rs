@@ -98,7 +98,7 @@ impl World {
             // Options are taken and change nothing yet.
             Sys::Setsockopt => 0,
             Sys::Listen | Sys::Accept => self.listen_or_accept(),
-            Sys::Socketpair => -crate::net::EAFNOSUPPORT,
+            Sys::Socketpair => self.socketpair(p, a[0], a[1], a[3]),
             Sys::Dup => self.dup(p, a[0], 0, false, false),
             Sys::Dup2 => {
                 if self.ofd(p, a[0]).is_none() {

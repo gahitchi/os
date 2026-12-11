@@ -838,6 +838,23 @@ impl World {
                     0
                 }
             }
+            Node::Pair { rx, tx } => {
+                let (held, writers, _) = self.files.pipe_state(*rx);
+                let (out, _, readers) = self.files.pipe_state(*tx);
+                let mut r = 0;
+                if held > 0 || writers == 0 {
+                    r |= POLLIN;
+                }
+                if writers == 0 {
+                    r |= POLLHUP;
+                }
+                if readers == 0 {
+                    r |= POLLERR | POLLOUT;
+                } else if out < crate::files::PIPE_SIZE {
+                    r |= POLLOUT;
+                }
+                r
+            }
             Node::Socket(id) => self.sock_ready(*id),
             n @ (Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_)) => self.event_ready(n),
             Node::PtyMaster(id) => {
@@ -1097,7 +1114,7 @@ impl World {
                     -e::EFAULT
                 };
             }
-            Node::PipeRead(id) if request == req::FIONREAD => {
+            Node::PipeRead(id) | Node::Pair { rx: id, .. } if request == req::FIONREAD => {
                 let n = self.files.pipe_state(id).0 as u32;
                 return if self.put(p, arg, &n.to_le_bytes()) {
                     0

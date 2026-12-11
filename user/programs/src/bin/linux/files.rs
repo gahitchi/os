@@ -132,6 +132,12 @@ pub enum Node {
     Null,
     PipeRead(u64),
     PipeWrite(u64),
+    /// One end of a local socket pair (socketpair, step 5h): two pipes,
+    /// read from `rx`, written to `tx`.
+    Pair {
+        rx: u64,
+        tx: u64,
+    },
     File {
         bytes: Bytes,
         path: String,
@@ -225,6 +231,10 @@ impl Files {
         match node {
             Node::PipeRead(p) => self.pipes.get_mut(&p).unwrap().readers += 1,
             Node::PipeWrite(p) => self.pipes.get_mut(&p).unwrap().writers += 1,
+            Node::Pair { rx, tx } => {
+                self.pipes.get_mut(&rx).unwrap().readers += 1;
+                self.pipes.get_mut(&tx).unwrap().writers += 1;
+            }
             Node::PtyMaster(t) => self.ptys.get_mut(&t).unwrap().masters += 1,
             Node::PtySlave(t) => self.ptys.get_mut(&t).unwrap().slaves += 1,
             _ => {}
@@ -277,6 +287,11 @@ impl Files {
             }
             Node::PipeRead(p) => (p, true),
             Node::PipeWrite(p) => (p, false),
+            Node::Pair { rx, tx } => {
+                self.pipe_end_closed(rx, true);
+                self.pipe_end_closed(tx, false);
+                return;
+            }
             Node::PtyMaster(t) | Node::PtySlave(t) => {
                 let master = matches!(f.node, Node::PtyMaster(_));
                 let pty = self.ptys.get_mut(&t).unwrap();
@@ -297,6 +312,11 @@ impl Files {
             }
             _ => return,
         };
+        self.pipe_end_closed(p, read);
+    }
+
+    /// A reading (`read`) or writing end of pipe `p` closed.
+    fn pipe_end_closed(&mut self, p: u64, read: bool) {
         let pipe = self.pipes.get_mut(&p).unwrap();
         if read {
             pipe.readers -= 1;
@@ -811,28 +831,9 @@ impl World {
                 let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
                 self.pty_read(p, id, master, nb, dst, false)
             }
-            Node::PipeRead(id) => {
-                let nonblock = f.nonblock;
-                let pipe = self.files.pipes.get_mut(id).unwrap();
-                if dst.is_empty() {
-                    return Ans::Now(0);
-                }
-                if pipe.buf.is_empty() {
-                    return if pipe.writers == 0 {
-                        Ans::Now(0)
-                    } else if nonblock {
-                        Ans::Now(-e::EAGAIN)
-                    } else {
-                        Ans::Wait(Block::Retry)
-                    };
-                }
-                let n = pipe.buf.len().min(dst.len());
-                for (d, s) in dst.iter_mut().zip(pipe.buf.drain(..n)) {
-                    *d = s;
-                }
-                let got: Vec<String> = pipe.sources.iter().cloned().collect();
-                self.proc_mut(p).sources.extend(got);
-                Ans::Now(n as i64)
+            Node::PipeRead(id) | Node::Pair { rx: id, .. } => {
+                let (id, nonblock) = (*id, f.nonblock);
+                self.pipe_read(p, id, nonblock, dst)
             }
         }
     }
@@ -944,37 +945,67 @@ impl World {
                 let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
                 self.pty_write(p, id, master, nb, src)
             }
-            Node::PipeWrite(id) => {
-                let nonblock = f.nonblock;
-                let id = *id;
-                let pipe = self.files.pipes.get_mut(&id).unwrap();
-                if pipe.readers == 0 {
-                    self.post(p, crate::signals::SIGPIPE);
-                    return Ans::Now(-e::EPIPE);
-                }
-                if src.is_empty() {
-                    return Ans::Now(0);
-                }
-                let room = PIPE_SIZE - pipe.buf.len();
-                if room == 0 {
-                    return if nonblock {
-                        Ans::Now(-e::EAGAIN)
-                    } else {
-                        Ans::Wait(Block::Retry)
-                    };
-                }
-                let n = room.min(src.len());
-                pipe.buf.extend(&src[..n]);
-                let sources: Vec<String> = self.proc(p).sources.iter().cloned().collect();
-                self.files
-                    .pipes
-                    .get_mut(&id)
-                    .unwrap()
-                    .sources
-                    .extend(sources);
-                Ans::Now(n as i64)
+            Node::PipeWrite(id) | Node::Pair { tx: id, .. } => {
+                let (id, nonblock) = (*id, f.nonblock);
+                self.pipe_write(p, id, nonblock, src)
             }
         }
+    }
+
+    /// Read from pipe `id` into `dst` (a pipe's reading end, or a socket
+    /// pair's).
+    pub fn pipe_read(&mut self, p: usize, id: u64, nonblock: bool, dst: &mut [u8]) -> Ans {
+        let pipe = self.files.pipes.get_mut(&id).unwrap();
+        if dst.is_empty() {
+            return Ans::Now(0);
+        }
+        if pipe.buf.is_empty() {
+            return if pipe.writers == 0 {
+                Ans::Now(0)
+            } else if nonblock {
+                Ans::Now(-e::EAGAIN)
+            } else {
+                Ans::Wait(Block::Retry)
+            };
+        }
+        let n = pipe.buf.len().min(dst.len());
+        for (d, s) in dst.iter_mut().zip(pipe.buf.drain(..n)) {
+            *d = s;
+        }
+        let got: Vec<String> = pipe.sources.iter().cloned().collect();
+        self.proc_mut(p).sources.extend(got);
+        Ans::Now(n as i64)
+    }
+
+    /// Write `src` to pipe `id` (a pipe's writing end, or a socket
+    /// pair's).
+    pub fn pipe_write(&mut self, p: usize, id: u64, nonblock: bool, src: &[u8]) -> Ans {
+        let pipe = self.files.pipes.get_mut(&id).unwrap();
+        if pipe.readers == 0 {
+            self.post(p, crate::signals::SIGPIPE);
+            return Ans::Now(-e::EPIPE);
+        }
+        if src.is_empty() {
+            return Ans::Now(0);
+        }
+        let room = PIPE_SIZE - pipe.buf.len();
+        if room == 0 {
+            return if nonblock {
+                Ans::Now(-e::EAGAIN)
+            } else {
+                Ans::Wait(Block::Retry)
+            };
+        }
+        let n = room.min(src.len());
+        pipe.buf.extend(&src[..n]);
+        let sources: Vec<String> = self.proc(p).sources.iter().cloned().collect();
+        self.files
+            .pipes
+            .get_mut(&id)
+            .unwrap()
+            .sources
+            .extend(sources);
+        Ans::Now(n as i64)
     }
 
     /// readv and writev: one buffer after another; only the first may
@@ -1009,6 +1040,46 @@ impl World {
             }
         }
         Ans::Now(total)
+    }
+
+    /// socketpair (step 5h): two connected local sockets, each end
+    /// reading what the other writes (two pipes). Unix sockets only;
+    /// every kind behaves as a stream.
+    pub fn socketpair(&mut self, p: usize, domain: u64, kind: u64, fds: u64) -> i64 {
+        const AF_UNIX: u64 = 1;
+        const SOCK_NONBLOCK: u64 = 0o4000;
+        const SOCK_CLOEXEC: u64 = 0o2000000;
+        if domain != AF_UNIX {
+            return -crate::net::EAFNOSUPPORT;
+        }
+        if self.bytes(p, fds, 8).is_none() {
+            return -e::EFAULT;
+        }
+        let (one, two) = (self.files.new_pipe(), self.files.new_pipe());
+        let nb = kind & SOCK_NONBLOCK != 0;
+        let ce = kind & SOCK_CLOEXEC != 0;
+        let x = self.files.open_node(Node::Pair { rx: one, tx: two }, nb);
+        let y = self.files.open_node(Node::Pair { rx: two, tx: one }, nb);
+        let a = self.add_fd(p, 0, Fd::new(x, ce));
+        let b = if a >= 0 {
+            self.add_fd(p, 0, Fd::new(y, ce))
+        } else {
+            a
+        };
+        if b < 0 {
+            if a >= 0 {
+                self.close_fd(p, a as u64);
+            } else {
+                self.files.close(x);
+            }
+            self.files.close(y);
+            return b;
+        }
+        let mut out = [0u8; 8];
+        out[..4].copy_from_slice(&(a as u32).to_le_bytes());
+        out[4..].copy_from_slice(&(b as u32).to_le_bytes());
+        self.put(p, fds, &out);
+        0
     }
 
     pub fn pipe(&mut self, p: usize, fds: u64, flags: u64) -> i64 {
@@ -1150,7 +1221,7 @@ impl World {
                 1,
             ),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
-            Node::Socket(_) => (0o140000 | 0o777, 0, 1),
+            Node::Socket(_) | Node::Pair { .. } => (0o140000 | 0o777, 0, 1),
             // Linux shows these as files of no kind ("anon_inode").
             Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_) => (0o600, 0, 1),
             Node::File { bytes, path } => (
@@ -1344,6 +1415,7 @@ impl World {
             }
             Node::PipeRead(id) | Node::PipeWrite(id) => alloc::format!("pipe:[{id}]"),
             Node::Socket(id) => alloc::format!("socket:[{id}]"),
+            Node::Pair { rx, .. } => alloc::format!("socket:[{rx}]"),
             Node::EventFd(_) => String::from("anon_inode:[eventfd]"),
             Node::TimerFd(_) => String::from("anon_inode:[timerfd]"),
             Node::Epoll(_) => String::from("anon_inode:[eventpoll]"),

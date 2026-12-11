@@ -170,6 +170,16 @@ struct Status {
 }
 
 impl World {
+    /// A socket pair's end (socketpair): its pipes in and out, and
+    /// whether it does not wait.
+    fn pair_of(&self, p: usize, fd: u64) -> Option<(u64, u64, bool)> {
+        let f = &self.files.open[&self.ofd(p, fd)?];
+        match f.node {
+            Node::Pair { rx, tx } => Some((rx, tx, f.nonblock)),
+            _ => None,
+        }
+    }
+
     fn sock_of(&mut self, p: usize, fd: u64) -> Result<(u64, &mut Socket), i64> {
         let o = self.ofd(p, fd).ok_or(-e::EBADF)?;
         match &self.files.open[&o].node {
@@ -371,6 +381,10 @@ impl World {
         to: Option<(u32, u16)>,
         flags: u64,
     ) -> Ans {
+        if let Some((_, tx, nb)) = self.pair_of(p, fd) {
+            const MSG_DONTWAIT: u64 = 0x40;
+            return self.pipe_write(p, tx, nb || flags & MSG_DONTWAIT != 0, data);
+        }
         let o = match self.sock_of(p, fd) {
             Ok(x) => x.0,
             Err(x) => return Ans::Now(x),
@@ -455,6 +469,13 @@ impl World {
         dst: &mut [u8],
         flags: u64,
     ) -> (Ans, Option<(u32, u16)>) {
+        if let Some((rx, _, nb)) = self.pair_of(p, fd) {
+            const MSG_DONTWAIT: u64 = 0x40;
+            return (
+                self.pipe_read(p, rx, nb || flags & MSG_DONTWAIT != 0, dst),
+                None,
+            );
+        }
         let o = match self.sock_of(p, fd) {
             Ok(x) => x.0,
             Err(x) => return (Ans::Now(x), None),
@@ -610,6 +631,10 @@ impl World {
     }
 
     pub fn shutdown(&mut self, p: usize, fd: u64, how: u64) -> i64 {
+        if self.pair_of(p, fd).is_some() {
+            // Both ends stay until closed (for now).
+            return 0;
+        }
         let (_, s) = match self.sock_of(p, fd) {
             Ok(x) => x,
             Err(x) => return x,
