@@ -527,7 +527,7 @@ places): held, allowed, then held again in the next run and refused.
 On GitHub's test machine (`--claude-code`), check 151 follows check 150:
 init asks the world for `lx::RUN_INSTALLED` with word 1 =
 `lx::SESSION`. The world starts Claude Code in `/home` with
-`install::SESSION_ARGS` (`-p "<task>" --allowedTools Bash,Read,Edit
+`install::SESSION_ARGS` (`--debug -p "<task>" --allowedTools Bash,Read,Edit
 --output-format text`) and `SESSION_ENV`: `ANTHROPIC_BASE_URL` points at
 the test internet's stand-in for Anthropic's service
 (`xtask/src/model.rs`, plain HTTP on 10.0.2.2:47080), with a made-up
@@ -546,12 +546,50 @@ tools (Claude Code's side questions) are answered "ok" and logged with
 their start. The check passes when Claude Code ends with 0 and prints
 exactly the closing sentence (`m8p::SESSION_SAYS`).
 
-What the session needed from the world: `/tmp` (Claude Code keeps
-scratch files in `/tmp/claude-<uid>`) is now Linux home's `.tmp` folder,
-made with Linux home (`Files::full_path` rewrites the path, `/` lists
-`tmp`); and a bigger heap for the world on big machines (1/32 of its
-memory from 512 MiB, at most 64 MiB; 4 MiB ran out in Claude Code's
-second run). A panic of the Linux world now ends the test run at once.
+What the session needed from the world, found run by run on GitHub's
+test machine:
+
+- **A page of a file is filled before the program sees it.** On first
+  touch of a page holding bytes of the program's file, the world used to
+  map the page and only then read the file into it; another thread on
+  the other processor could read zeros meanwhile. That was the old,
+  occasional start crash of Claude Code (a pointer read as zero in its
+  engine's lock table, about half of the runs with two starts per boot).
+  Two threads touching the same new page at once is no crash either: the
+  second one tries again, once.
+- `/tmp` is Linux home's `.tmp` folder, made with Linux home
+  (`Files::full_path` rewrites the path, `/` lists `tmp`). Claude Code is
+  given `CLAUDE_CODE_TMPDIR=/home/.tmp`: it refuses a scratch folder whose
+  real path differs from its name.
+- Paths through an open folder, `/proc/<pid>/fd/<n>/<rest>` (Claude Code
+  makes and opens its folders this way so nothing can swap them under
+  it), and `readlink` of `/proc/<pid>/fd/<n>` (an open file's name).
+- `mkdir` of a folder already there is `EEXIST` anywhere (it said
+  read-only for `/home`, so `mkdir -p` never got further).
+- `statx`, `getrusage`, `statfs`/`fstatfs`, `renameat2` with
+  `RENAME_NOREPLACE` and `RENAME_EXCHANGE` (three renames), and
+  `socketpair` (an end is two pipes, one each way; `shutdown` changes
+  nothing yet). `MADV_FREE` keeps pages as they are (a valid Linux
+  answer); `MADV_DONTNEED` still zeroes.
+- A piece of a Linux home file is read until whole, never cached with
+  zeros; a download is read back and its fingerprint checked again
+  before it is kept.
+- The world's heap is 1/32 of its memory from 512 MiB (at most 64 MiB;
+  4 MiB ran out in Claude Code's second run); the end-of-run line shows
+  it. A panic of the Linux world ends the test run at once.
+
+Claude Code runs with `--debug`: after a wrong step the stand-in asks it
+to read the end of its own notes (`~/.claude/debug/<session>.txt`) and
+logs the telling lines.
+
+**Where it stands (11 December 2026):** Claude Code starts cleanly,
+talks to the stand-in, and runs its first shell command inside Alaya
+(the command's change of folder is seen), but reading the command's
+output file back fails (`ENOENT` on read), so check 151 does not pass
+yet; the job allows that while the session is being built. Its shell
+snapshot also fails (the snapshot script needs commands `/bin` does not
+have). Likely next: an open file that is renamed over or removed must
+stay readable (Linux keeps it until closed), and more commands in `/bin`.
 
 ## Next
 

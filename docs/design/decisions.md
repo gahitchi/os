@@ -1,4 +1,4 @@
-# Alaya: design decisions
+This run starts Claude Code directly, without its rules screen and connection guard (those have their own checks, 148 and 149). Building it found and fixed ten gaps in the Linux world, among them the cause of Claude Code's occasional start crash (a page of a program's file could be seen by its other threads before it was filled). Status on 11 December: Claude Code starts cleanly, talks to the stand-in and runs its first shell command inside Alaya, but reading that command's output back still fails, so check 151 does not pass yet (the Claude Code job allows that while it is built). Not yet: handing it a private file. Engineering choice made while building | 2026-12-11 |# Alaya: design decisions
 
 A record of what we have decided, in order. Each line is final until we change it on purpose.
 
