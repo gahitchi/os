@@ -177,6 +177,7 @@ impl World {
             }
             Sys::Rename => self.home_rename(p, [AT_CWD, a[0], AT_CWD, a[1]]),
             Sys::Renameat => self.home_rename(p, [a[0], a[1], a[2], a[3]]),
+            Sys::Renameat2 => self.home_rename2(p, [a[0], a[1], a[2], a[3]], a[4]),
             Sys::Ftruncate => self.home_truncate(p, a[0], a[1]),
             Sys::Truncate => match self.at_path(p, AT_CWD, a[0]) {
                 Ok(_) => -e::EROFS,
@@ -1038,6 +1039,57 @@ impl World {
         match self.home.as_mut() {
             Some(h) => h.rename(&from, &to),
             None => -e::ENOENT,
+        }
+    }
+
+    /// renameat2 (step 5h): RENAME_NOREPLACE (the target must not be
+    /// there) and RENAME_EXCHANGE (the two swap places), as Claude Code
+    /// swaps its tasks' output files. Not atomic in the store yet: three
+    /// renames, while the world does nothing else.
+    fn home_rename2(&mut self, p: usize, a: [u64; 4], flags: u64) -> i64 {
+        const NOREPLACE: u64 = 1;
+        const EXCHANGE: u64 = 2;
+        if flags == 0 {
+            return self.home_rename(p, a);
+        }
+        let (from, to) = match (self.at_path(p, a[0], a[1]), self.at_path(p, a[2], a[3])) {
+            (Ok(f), Ok(t)) => (f, t),
+            (Err(x), _) | (_, Err(x)) => return x,
+        };
+        if !from.starts_with("/home/") || !to.starts_with("/home/") {
+            return -e::EXDEV;
+        }
+        self.write_back();
+        let Some(h) = self.home.as_mut() else {
+            return -e::ENOENT;
+        };
+        match flags {
+            NOREPLACE => {
+                if h.find(&to).is_ok() {
+                    -e::EEXIST
+                } else {
+                    h.rename(&from, &to)
+                }
+            }
+            EXCHANGE => {
+                if let Err(x) = h.find(&from).and(h.find(&to)) {
+                    return x;
+                }
+                let mut aside = to.clone();
+                aside.push_str(".~alaya-swap");
+                match h.rename(&to, &aside) {
+                    0 => {}
+                    x => return x,
+                }
+                match h.rename(&from, &to) {
+                    0 => h.rename(&aside, &from),
+                    x => {
+                        let _ = h.rename(&aside, &to);
+                        x
+                    }
+                }
+            }
+            _ => -e::EINVAL,
         }
     }
 

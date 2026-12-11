@@ -169,7 +169,7 @@ fn decide(body: &str) -> Answer {
         let back = &body[at..end_at];
         let want = steps.get(done - 1).map_or(&[][..], |s| s.expect);
         if let Some(missing) = want.iter().find(|w| !back.contains(*w)) {
-            let shown: String = back.chars().take(300).collect();
+            let shown: String = back.chars().take(1500).collect();
             eprintln!("xtask: model stand-in: step {done} missing {missing:?} in {shown}");
             return Answer::Text(format!(
                 "Alaya session: step {done} went wrong (no \"{missing}\")."
