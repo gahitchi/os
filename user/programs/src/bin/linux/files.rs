@@ -412,6 +412,13 @@ impl World {
             s.push_str(path);
             s
         };
+        // A path through an open folder, `/proc/<pid>/fd/<n>/rest` (step
+        // 5h: Claude Code makes and opens its folders this way, so that
+        // nothing can swap them under it): the folder's own path.
+        let whole = match self.through_open_folder(p, &whole) {
+            Some(s) => s,
+            None => whole,
+        };
         for part in whole.split('/') {
             match part {
                 "" | "." => {}
@@ -436,6 +443,23 @@ impl World {
             s.replace_range(..4, "/home/.tmp");
         }
         s
+    }
+
+    /// `/proc/<x>/fd/<n>/rest` where descriptor `n` of process `x` is a
+    /// folder: that folder's path, then `/rest`.
+    fn through_open_folder(&self, p: usize, whole: &str) -> Option<String> {
+        let rest = whole.strip_prefix("/proc/")?;
+        let (who, after) = rest.split_once("/fd/")?;
+        let (n, tail) = after.split_once('/')?;
+        let q = self.proc_named(p, who)?;
+        let o = self.ofd(q, n.parse().ok()?)?;
+        let Node::Dir(d) = &self.files.open.get(&o)?.node else {
+            return None;
+        };
+        let mut s = d.clone();
+        s.push('/');
+        s.push_str(tail);
+        Some(s)
     }
 
     /// The process a `/proc/<x>` path names, seen from process `p`.

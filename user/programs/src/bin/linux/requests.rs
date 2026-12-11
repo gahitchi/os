@@ -167,8 +167,8 @@ impl World {
             // own eyes, nothing changes.
             Sys::Setrlimit => 0,
             // Linux home (milestone 8b, step 3d).
-            Sys::Mkdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.mkdir(f)),
-            Sys::Mkdirat => self.home_path_op(p, a[0], a[1], |h, f| h.mkdir(f)),
+            Sys::Mkdir => self.home_mkdir(p, AT_CWD, a[0]),
+            Sys::Mkdirat => self.home_mkdir(p, a[0], a[1]),
             Sys::Unlink => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, false)),
             Sys::Rmdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, true)),
             Sys::Unlinkat => {
@@ -1023,6 +1023,21 @@ impl World {
             Some(h) => op(h, &full),
             None => -e::ENOENT,
         }
+    }
+
+    /// mkdir: in Linux home; a folder that is already there, anywhere,
+    /// is EEXIST (`mkdir -p` and its like walk down from `/`).
+    fn home_mkdir(&mut self, p: usize, dirfd: u64, path: u64) -> i64 {
+        if let Ok(full) = self.at_path(p, dirfd, path)
+            && !full.starts_with("/home/")
+            && (matches!(
+                full.as_str(),
+                "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts" | "/home"
+            ) || self.lookup(p, &full).is_ok())
+        {
+            return -e::EEXIST;
+        }
+        self.home_path_op(p, dirfd, path, |h, f| h.mkdir(f))
     }
 
     /// rename and renameat: [from folder, from, to folder, to].
