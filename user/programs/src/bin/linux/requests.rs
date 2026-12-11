@@ -40,6 +40,15 @@ impl World {
             Sys::Fstat => self.fstat(p, a[0], a[1]),
             Sys::Newfstatat => self.stat_path(p, a[0], a[1], a[2], a[3]),
             Sys::Statx => self.statx(p, a[0], a[1], a[2], a[4]),
+            Sys::Getrusage => self.rusage(p, a[1]),
+            Sys::Statfs => match self.access(p, a[0]) {
+                0 => self.statfs(p, a[1]),
+                x => x,
+            },
+            Sys::Fstatfs => match self.ofd(p, a[0]) {
+                Some(_) => self.statfs(p, a[1]),
+                None => -e::EBADF,
+            },
             Sys::Access => self.access(p, a[0]),
             Sys::Faccessat => self.access(p, a[1]),
             Sys::Pipe => self.pipe(p, a[0], 0),

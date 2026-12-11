@@ -1275,6 +1275,38 @@ impl World {
         0
     }
 
+    /// getrusage (step 5h; Claude Code asks how much processor time it
+    /// used): no time counted yet, the memory it was given.
+    pub fn rusage(&self, p: usize, buf: u64) -> i64 {
+        let mut r = [0u8; 144];
+        // ru_maxrss in KiB, after the two times.
+        let kib = (self.proc(p).pages.len() as u64) * (crate::PAGE / 1024);
+        r[32..40].copy_from_slice(&kib.to_le_bytes());
+        if self.put(p, buf, &r) { 0 } else { -e::EFAULT }
+    }
+
+    /// statfs and fstatfs: one file system in memory, as tmpfs answers
+    /// (the same layout on both processors).
+    pub fn statfs(&self, p: usize, buf: u64) -> i64 {
+        let mut s = [0u8; 120];
+        let words: [u64; 7] = [
+            0x0102_1994, // TMPFS_MAGIC
+            4096,
+            1 << 20,
+            1 << 19,
+            1 << 19,
+            1 << 20,
+            1 << 19,
+        ];
+        for (k, w) in words.iter().enumerate() {
+            s[8 * k..8 * k + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        // f_fsid at 56, then f_namelen and f_frsize.
+        s[64..72].copy_from_slice(&255u64.to_le_bytes());
+        s[72..80].copy_from_slice(&4096u64.to_le_bytes());
+        if self.put(p, buf, &s) { 0 } else { -e::EFAULT }
+    }
+
     /// The name Linux shows for an open file in `/proc/<pid>/fd/<n>`.
     fn node_name(&self, node: &Node) -> String {
         match node {
