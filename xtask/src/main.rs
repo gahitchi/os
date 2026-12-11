@@ -7,6 +7,7 @@
 //! curl for the Linux test programs and their C library (musl).
 
 mod bundles;
+mod model;
 mod musl;
 mod ports;
 mod testnet;
@@ -1242,6 +1243,11 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
                             "Alaya's time of day is {secs}, this machine's {here}"
                         ));
                     }
+                }
+                // The Linux world never panics on purpose: nothing would
+                // answer the checks waiting on it (step 5h: an hour lost).
+                if line.contains("linux: PANIC") {
+                    break Err("the Linux world panicked".to_string());
                 }
                 if line.contains(PANIC_MARKER) {
                     if opts.fault.is_none() {

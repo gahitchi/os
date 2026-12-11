@@ -132,6 +132,12 @@ pub enum Node {
     Null,
     PipeRead(u64),
     PipeWrite(u64),
+    /// One end of a local socket pair (socketpair, step 5h): two pipes,
+    /// read from `rx`, written to `tx`.
+    Pair {
+        rx: u64,
+        tx: u64,
+    },
     File {
         bytes: Bytes,
         path: String,
@@ -225,6 +231,10 @@ impl Files {
         match node {
             Node::PipeRead(p) => self.pipes.get_mut(&p).unwrap().readers += 1,
             Node::PipeWrite(p) => self.pipes.get_mut(&p).unwrap().writers += 1,
+            Node::Pair { rx, tx } => {
+                self.pipes.get_mut(&rx).unwrap().readers += 1;
+                self.pipes.get_mut(&tx).unwrap().writers += 1;
+            }
             Node::PtyMaster(t) => self.ptys.get_mut(&t).unwrap().masters += 1,
             Node::PtySlave(t) => self.ptys.get_mut(&t).unwrap().slaves += 1,
             _ => {}
@@ -277,6 +287,11 @@ impl Files {
             }
             Node::PipeRead(p) => (p, true),
             Node::PipeWrite(p) => (p, false),
+            Node::Pair { rx, tx } => {
+                self.pipe_end_closed(rx, true);
+                self.pipe_end_closed(tx, false);
+                return;
+            }
             Node::PtyMaster(t) | Node::PtySlave(t) => {
                 let master = matches!(f.node, Node::PtyMaster(_));
                 let pty = self.ptys.get_mut(&t).unwrap();
@@ -297,6 +312,11 @@ impl Files {
             }
             _ => return,
         };
+        self.pipe_end_closed(p, read);
+    }
+
+    /// A reading (`read`) or writing end of pipe `p` closed.
+    fn pipe_end_closed(&mut self, p: u64, read: bool) {
         let pipe = self.pipes.get_mut(&p).unwrap();
         if read {
             pipe.readers -= 1;
@@ -412,6 +432,13 @@ impl World {
             s.push_str(path);
             s
         };
+        // A path through an open folder, `/proc/<pid>/fd/<n>/rest` (step
+        // 5h: Claude Code makes and opens its folders this way, so that
+        // nothing can swap them under it): the folder's own path.
+        let whole = match self.through_open_folder(p, &whole) {
+            Some(s) => s,
+            None => whole,
+        };
         for part in whole.split('/') {
             match part {
                 "" | "." => {}
@@ -429,7 +456,30 @@ impl World {
         if s.is_empty() {
             s.push('/');
         }
+        // `/tmp` is a folder in Linux home (step 5h): programs that keep
+        // their scratch files there (Claude Code does) find a place
+        // they may write.
+        if s == "/tmp" || s.starts_with("/tmp/") {
+            s.replace_range(..4, "/home/.tmp");
+        }
         s
+    }
+
+    /// `/proc/<x>/fd/<n>/rest` where descriptor `n` of process `x` is a
+    /// folder: that folder's path, then `/rest`.
+    fn through_open_folder(&self, p: usize, whole: &str) -> Option<String> {
+        let rest = whole.strip_prefix("/proc/")?;
+        let (who, after) = rest.split_once("/fd/")?;
+        let (n, tail) = after.split_once('/')?;
+        let q = self.proc_named(p, who)?;
+        let o = self.ofd(q, n.parse().ok()?)?;
+        let Node::Dir(d) = &self.files.open.get(&o)?.node else {
+            return None;
+        };
+        let mut s = d.clone();
+        s.push('/');
+        s.push_str(tail);
+        Some(s)
     }
 
     /// The process a `/proc/<x>` path names, seen from process `p`.
@@ -560,7 +610,7 @@ impl World {
         let mut add = |n: &str, t: u8| v.push((String::from(n), t));
         match path {
             "/" => {
-                for d in ["bin", "dev", "home", "lib", "proc"] {
+                for d in ["bin", "dev", "home", "lib", "proc", "tmp"] {
                     add(d, 4);
                 }
             }
@@ -781,28 +831,9 @@ impl World {
                 let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
                 self.pty_read(p, id, master, nb, dst, false)
             }
-            Node::PipeRead(id) => {
-                let nonblock = f.nonblock;
-                let pipe = self.files.pipes.get_mut(id).unwrap();
-                if dst.is_empty() {
-                    return Ans::Now(0);
-                }
-                if pipe.buf.is_empty() {
-                    return if pipe.writers == 0 {
-                        Ans::Now(0)
-                    } else if nonblock {
-                        Ans::Now(-e::EAGAIN)
-                    } else {
-                        Ans::Wait(Block::Retry)
-                    };
-                }
-                let n = pipe.buf.len().min(dst.len());
-                for (d, s) in dst.iter_mut().zip(pipe.buf.drain(..n)) {
-                    *d = s;
-                }
-                let got: Vec<String> = pipe.sources.iter().cloned().collect();
-                self.proc_mut(p).sources.extend(got);
-                Ans::Now(n as i64)
+            Node::PipeRead(id) | Node::Pair { rx: id, .. } => {
+                let (id, nonblock) = (*id, f.nonblock);
+                self.pipe_read(p, id, nonblock, dst)
             }
         }
     }
@@ -914,37 +945,67 @@ impl World {
                 let (id, master, nb) = (*id, matches!(f.node, Node::PtyMaster(_)), f.nonblock);
                 self.pty_write(p, id, master, nb, src)
             }
-            Node::PipeWrite(id) => {
-                let nonblock = f.nonblock;
-                let id = *id;
-                let pipe = self.files.pipes.get_mut(&id).unwrap();
-                if pipe.readers == 0 {
-                    self.post(p, crate::signals::SIGPIPE);
-                    return Ans::Now(-e::EPIPE);
-                }
-                if src.is_empty() {
-                    return Ans::Now(0);
-                }
-                let room = PIPE_SIZE - pipe.buf.len();
-                if room == 0 {
-                    return if nonblock {
-                        Ans::Now(-e::EAGAIN)
-                    } else {
-                        Ans::Wait(Block::Retry)
-                    };
-                }
-                let n = room.min(src.len());
-                pipe.buf.extend(&src[..n]);
-                let sources: Vec<String> = self.proc(p).sources.iter().cloned().collect();
-                self.files
-                    .pipes
-                    .get_mut(&id)
-                    .unwrap()
-                    .sources
-                    .extend(sources);
-                Ans::Now(n as i64)
+            Node::PipeWrite(id) | Node::Pair { tx: id, .. } => {
+                let (id, nonblock) = (*id, f.nonblock);
+                self.pipe_write(p, id, nonblock, src)
             }
         }
+    }
+
+    /// Read from pipe `id` into `dst` (a pipe's reading end, or a socket
+    /// pair's).
+    pub fn pipe_read(&mut self, p: usize, id: u64, nonblock: bool, dst: &mut [u8]) -> Ans {
+        let pipe = self.files.pipes.get_mut(&id).unwrap();
+        if dst.is_empty() {
+            return Ans::Now(0);
+        }
+        if pipe.buf.is_empty() {
+            return if pipe.writers == 0 {
+                Ans::Now(0)
+            } else if nonblock {
+                Ans::Now(-e::EAGAIN)
+            } else {
+                Ans::Wait(Block::Retry)
+            };
+        }
+        let n = pipe.buf.len().min(dst.len());
+        for (d, s) in dst.iter_mut().zip(pipe.buf.drain(..n)) {
+            *d = s;
+        }
+        let got: Vec<String> = pipe.sources.iter().cloned().collect();
+        self.proc_mut(p).sources.extend(got);
+        Ans::Now(n as i64)
+    }
+
+    /// Write `src` to pipe `id` (a pipe's writing end, or a socket
+    /// pair's).
+    pub fn pipe_write(&mut self, p: usize, id: u64, nonblock: bool, src: &[u8]) -> Ans {
+        let pipe = self.files.pipes.get_mut(&id).unwrap();
+        if pipe.readers == 0 {
+            self.post(p, crate::signals::SIGPIPE);
+            return Ans::Now(-e::EPIPE);
+        }
+        if src.is_empty() {
+            return Ans::Now(0);
+        }
+        let room = PIPE_SIZE - pipe.buf.len();
+        if room == 0 {
+            return if nonblock {
+                Ans::Now(-e::EAGAIN)
+            } else {
+                Ans::Wait(Block::Retry)
+            };
+        }
+        let n = room.min(src.len());
+        pipe.buf.extend(&src[..n]);
+        let sources: Vec<String> = self.proc(p).sources.iter().cloned().collect();
+        self.files
+            .pipes
+            .get_mut(&id)
+            .unwrap()
+            .sources
+            .extend(sources);
+        Ans::Now(n as i64)
     }
 
     /// readv and writev: one buffer after another; only the first may
@@ -979,6 +1040,46 @@ impl World {
             }
         }
         Ans::Now(total)
+    }
+
+    /// socketpair (step 5h): two connected local sockets, each end
+    /// reading what the other writes (two pipes). Unix sockets only;
+    /// every kind behaves as a stream.
+    pub fn socketpair(&mut self, p: usize, domain: u64, kind: u64, fds: u64) -> i64 {
+        const AF_UNIX: u64 = 1;
+        const SOCK_NONBLOCK: u64 = 0o4000;
+        const SOCK_CLOEXEC: u64 = 0o2000000;
+        if domain != AF_UNIX {
+            return -crate::net::EAFNOSUPPORT;
+        }
+        if self.bytes(p, fds, 8).is_none() {
+            return -e::EFAULT;
+        }
+        let (one, two) = (self.files.new_pipe(), self.files.new_pipe());
+        let nb = kind & SOCK_NONBLOCK != 0;
+        let ce = kind & SOCK_CLOEXEC != 0;
+        let x = self.files.open_node(Node::Pair { rx: one, tx: two }, nb);
+        let y = self.files.open_node(Node::Pair { rx: two, tx: one }, nb);
+        let a = self.add_fd(p, 0, Fd::new(x, ce));
+        let b = if a >= 0 {
+            self.add_fd(p, 0, Fd::new(y, ce))
+        } else {
+            a
+        };
+        if b < 0 {
+            if a >= 0 {
+                self.close_fd(p, a as u64);
+            } else {
+                self.files.close(x);
+            }
+            self.files.close(y);
+            return b;
+        }
+        let mut out = [0u8; 8];
+        out[..4].copy_from_slice(&(a as u32).to_le_bytes());
+        out[4..].copy_from_slice(&(b as u32).to_le_bytes());
+        self.put(p, fds, &out);
+        0
     }
 
     pub fn pipe(&mut self, p: usize, fds: u64, flags: u64) -> i64 {
@@ -1120,7 +1221,7 @@ impl World {
                 1,
             ),
             Node::PipeRead(_) | Node::PipeWrite(_) => (S_IFIFO | 0o600, 0, 1),
-            Node::Socket(_) => (0o140000 | 0o777, 0, 1),
+            Node::Socket(_) | Node::Pair { .. } => (0o140000 | 0o777, 0, 1),
             // Linux shows these as files of no kind ("anon_inode").
             Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_) => (0o600, 0, 1),
             Node::File { bytes, path } => (
@@ -1225,6 +1326,102 @@ impl World {
         }
     }
 
+    /// statx (step 5h; Claude Code's engine asks it first): what
+    /// [`Self::stat_path`] finds, in `struct statx`'s layout (the same on
+    /// both processors).
+    pub fn statx(&mut self, p: usize, dirfd: u64, path: u64, flags: u64, buf: u64) -> i64 {
+        let size = crate::calls::STAT.0;
+        let Some(out) = self.bytes(p, buf, 256) else {
+            return -e::EFAULT;
+        };
+        let saved: Vec<u8> = out[..size].to_vec();
+        let r = self.stat_path(p, dirfd, path, buf, flags);
+        let st: Vec<u8> = out[..size].to_vec();
+        out[..size].copy_from_slice(&saved);
+        if r != 0 {
+            return r;
+        }
+        let u32_at = |o: usize| u32::from_le_bytes(st[o..o + 4].try_into().unwrap());
+        let u64_at = |o: usize| u64::from_le_bytes(st[o..o + 8].try_into().unwrap());
+        let (_, o_mode, o_size, _) = crate::calls::STAT;
+        let (o_nlink, wide) = crate::calls::STAT_NLINK;
+        let nlink = if wide {
+            u64_at(o_nlink) as u32
+        } else {
+            u32_at(o_nlink)
+        };
+        let uid = crate::calls::STAT_UID;
+        let len = u64_at(o_size);
+        let mut x = [0u8; 256];
+        // STATX_BASIC_STATS: type, mode, links, owner, times, inode,
+        // size, blocks.
+        x[0..4].copy_from_slice(&0x7ffu32.to_le_bytes());
+        x[4..8].copy_from_slice(&4096u32.to_le_bytes());
+        x[16..20].copy_from_slice(&nlink.to_le_bytes());
+        x[20..24].copy_from_slice(&u32_at(uid).to_le_bytes());
+        x[24..28].copy_from_slice(&u32_at(uid + 4).to_le_bytes());
+        x[28..30].copy_from_slice(&(u32_at(o_mode) as u16).to_le_bytes());
+        x[32..40].copy_from_slice(&u64_at(8).to_le_bytes());
+        x[40..48].copy_from_slice(&len.to_le_bytes());
+        x[48..56].copy_from_slice(&len.div_ceil(512).to_le_bytes());
+        // Device 0:1, as st_dev.
+        x[140..144].copy_from_slice(&1u32.to_le_bytes());
+        out.copy_from_slice(&x);
+        0
+    }
+
+    /// getrusage (step 5h; Claude Code asks how much processor time it
+    /// used): no time counted yet, the memory it was given.
+    pub fn rusage(&self, p: usize, buf: u64) -> i64 {
+        let mut r = [0u8; 144];
+        // ru_maxrss in KiB, after the two times.
+        let kib = (self.proc(p).pages.len() as u64) * (crate::PAGE / 1024);
+        r[32..40].copy_from_slice(&kib.to_le_bytes());
+        if self.put(p, buf, &r) { 0 } else { -e::EFAULT }
+    }
+
+    /// statfs and fstatfs: one file system in memory, as tmpfs answers
+    /// (the same layout on both processors).
+    pub fn statfs(&self, p: usize, buf: u64) -> i64 {
+        let mut s = [0u8; 120];
+        let words: [u64; 7] = [
+            0x0102_1994, // TMPFS_MAGIC
+            4096,
+            1 << 20,
+            1 << 19,
+            1 << 19,
+            1 << 20,
+            1 << 19,
+        ];
+        for (k, w) in words.iter().enumerate() {
+            s[8 * k..8 * k + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        // f_fsid at 56, then f_namelen and f_frsize.
+        s[64..72].copy_from_slice(&255u64.to_le_bytes());
+        s[72..80].copy_from_slice(&4096u64.to_le_bytes());
+        if self.put(p, buf, &s) { 0 } else { -e::EFAULT }
+    }
+
+    /// The name Linux shows for an open file in `/proc/<pid>/fd/<n>`.
+    fn node_name(&self, node: &Node) -> String {
+        match node {
+            Node::File { path, .. } | Node::Home { path, .. } | Node::Dir(path) => path.clone(),
+            Node::Tty => String::from("/dev/tty"),
+            Node::Null => String::from("/dev/null"),
+            Node::PtyMaster(_) => String::from("/dev/ptmx"),
+            Node::PtySlave(id) => {
+                let index = self.files.ptys.get(id).map_or(*id, |x| u64::from(x.index));
+                alloc::format!("/dev/pts/{index}")
+            }
+            Node::PipeRead(id) | Node::PipeWrite(id) => alloc::format!("pipe:[{id}]"),
+            Node::Socket(id) => alloc::format!("socket:[{id}]"),
+            Node::Pair { rx, .. } => alloc::format!("socket:[{rx}]"),
+            Node::EventFd(_) => String::from("anon_inode:[eventfd]"),
+            Node::TimerFd(_) => String::from("anon_inode:[timerfd]"),
+            Node::Epoll(_) => String::from("anon_inode:[eventpoll]"),
+        }
+    }
+
     pub fn access(&self, p: usize, path: u64) -> i64 {
         let Some(path) = self.cstr(p, path) else {
             return -e::EFAULT;
@@ -1246,7 +1443,16 @@ impl World {
             .strip_prefix("/proc/")
             .and_then(|r| r.strip_suffix("/exe"))
             .and_then(|who| self.proc_named(p, who))
-            .map(|q| self.proc(q).exe.clone());
+            .map(|q| self.proc(q).exe.clone())
+            .or_else(|| {
+                // An open file's name (programs find a folder's whole
+                // path this way, as realpath does).
+                let rest = full.strip_prefix("/proc/")?;
+                let (who, n) = rest.split_once("/fd/")?;
+                let q = self.proc_named(p, who)?;
+                let o = self.ofd(q, n.parse().ok()?)?;
+                Some(self.node_name(&self.files.open[&o].node))
+            });
         let Some(t) = target else {
             return if self.lookup(p, &full).is_ok() {
                 -e::EINVAL

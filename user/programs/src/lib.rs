@@ -1704,8 +1704,13 @@ pub mod linux {
     /// it took.
     pub const INSTALL: u64 = 6;
     /// Run the program [`INSTALL`] downloaded (word 0 = which) with
-    /// [`ARGS`] and [`ENV`]; answered like [`RUN`].
+    /// [`ARGS`] and [`ENV`]; answered like [`RUN`]. Word 1 = [`SESSION`]
+    /// runs Claude Code's scripted working session instead (milestone 8b,
+    /// step 5h): in Linux home, against the test internet's stand-in for
+    /// Anthropic's service.
     pub const RUN_INSTALLED: u64 = 7;
+    /// Word 1 of [`RUN_INSTALLED`]: the scripted session.
+    pub const SESSION: u64 = 1;
     /// Download sources.
     pub const CLAUDE_CODE: u64 = 0;
     pub const TEST_DOWNLOAD: u64 = 1;

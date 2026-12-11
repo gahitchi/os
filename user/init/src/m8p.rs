@@ -151,6 +151,51 @@ pub(crate) fn claude_code(pass: &mut dyn FnMut(&str)) {
     );
 }
 
+/// What Claude Code prints at the end of its scripted session when the
+/// test internet's stand-in for Anthropic's service saw every step
+/// work (keep in sync with `xtask/src/model.rs`).
+const SESSION_SAYS: &str =
+    "Alaya session: ran a command, read, edited and committed; every step checked.\n";
+
+/// Check 151 (milestone 8b, step 5h; decision 192), on GitHub's test
+/// machine only, after 150: a real working session. Claude Code gets one
+/// task and does it with its own tools in Linux home: a shell command
+/// that makes a folder, a file and a git history, reading the file,
+/// editing it, and keeping the change in git. Its answers come from the
+/// test internet's stand-in for Anthropic's service, which checks what
+/// each tool gave back before it takes the next step.
+pub(crate) fn claude_session(pass: &mut dyn FnMut(&str)) {
+    let ran = alaya_sys::ipc_call(
+        crate::m8f::world_ep(),
+        &Msg::new(lx::RUN_INSTALLED, &[lx::CLAUDE_CODE, lx::SESSION]),
+        Caps::default(),
+    )
+    .expect("the Linux world");
+    assert!(
+        ran.label() == lx::DONE,
+        "the Linux world answered {}",
+        ran.label()
+    );
+    say!(
+        "claude session: ended with {} after printing {} bytes, {} requests ({} unknown)",
+        ran.words[0],
+        ran.words[1],
+        ran.words[3],
+        ran.words[4]
+    );
+    assert!(
+        ran.words[0] == 0
+            && ran.words[1] == SESSION_SAYS.len() as u64
+            && ran.words[2] == fnv(SESSION_SAYS.as_bytes()),
+        "Claude Code's session ended with {} after printing {} bytes (see its lines above)",
+        ran.words[0],
+        ran.words[1]
+    );
+    pass(
+        "Claude Code works a whole task inside Alaya: runs a command, reads, edits and commits with git, every step checked",
+    );
+}
+
 /// Ask the Linux world for a download: its [`lx::DONE`] words.
 fn install(which: u64) -> [u64; 6] {
     let m = alaya_sys::ipc_call(

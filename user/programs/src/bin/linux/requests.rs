@@ -39,6 +39,16 @@ impl World {
             Sys::Lseek => self.lseek(p, a[0], a[1] as i64, a[2]),
             Sys::Fstat => self.fstat(p, a[0], a[1]),
             Sys::Newfstatat => self.stat_path(p, a[0], a[1], a[2], a[3]),
+            Sys::Statx => self.statx(p, a[0], a[1], a[2], a[4]),
+            Sys::Getrusage => self.rusage(p, a[1]),
+            Sys::Statfs => match self.access(p, a[0]) {
+                0 => self.statfs(p, a[1]),
+                x => x,
+            },
+            Sys::Fstatfs => match self.ofd(p, a[0]) {
+                Some(_) => self.statfs(p, a[1]),
+                None => -e::EBADF,
+            },
             Sys::Access => self.access(p, a[0]),
             Sys::Faccessat => self.access(p, a[1]),
             Sys::Pipe => self.pipe(p, a[0], 0),
@@ -88,7 +98,7 @@ impl World {
             // Options are taken and change nothing yet.
             Sys::Setsockopt => 0,
             Sys::Listen | Sys::Accept => self.listen_or_accept(),
-            Sys::Socketpair => -crate::net::EAFNOSUPPORT,
+            Sys::Socketpair => self.socketpair(p, a[0], a[1], a[3]),
             Sys::Dup => self.dup(p, a[0], 0, false, false),
             Sys::Dup2 => {
                 if self.ofd(p, a[0]).is_none() {
@@ -157,8 +167,8 @@ impl World {
             // own eyes, nothing changes.
             Sys::Setrlimit => 0,
             // Linux home (milestone 8b, step 3d).
-            Sys::Mkdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.mkdir(f)),
-            Sys::Mkdirat => self.home_path_op(p, a[0], a[1], |h, f| h.mkdir(f)),
+            Sys::Mkdir => self.home_mkdir(p, AT_CWD, a[0]),
+            Sys::Mkdirat => self.home_mkdir(p, a[0], a[1]),
             Sys::Unlink => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, false)),
             Sys::Rmdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, true)),
             Sys::Unlinkat => {
@@ -167,6 +177,7 @@ impl World {
             }
             Sys::Rename => self.home_rename(p, [AT_CWD, a[0], AT_CWD, a[1]]),
             Sys::Renameat => self.home_rename(p, [a[0], a[1], a[2], a[3]]),
+            Sys::Renameat2 => self.home_rename2(p, [a[0], a[1], a[2], a[3]], a[4]),
             Sys::Ftruncate => self.home_truncate(p, a[0], a[1]),
             Sys::Truncate => match self.at_path(p, AT_CWD, a[0]) {
                 Ok(_) => -e::EROFS,
@@ -442,10 +453,15 @@ impl World {
                 .map(|(&k, _)| k)
                 .collect();
             for page in there {
-                if self.fresh_page(p, page, f).is_err() {
+                // Filled before the program sees it again (as in
+                // `touch`).
+                if self.fresh_page(p, page, crate::NO_ACCESS).is_err() {
                     return -e::ENOMEM;
                 }
                 self.fill_backed(p, page);
+                if self.protect_page(p, page, f).is_err() {
+                    return -e::ENOMEM;
+                }
             }
             return base as i64;
         }
@@ -492,16 +508,18 @@ impl World {
         0
     }
 
-    /// madvise: MADV_DONTNEED (and MADV_FREE) give back what the pages
-    /// held: they read as zeros next time, as on Linux for private memory.
-    /// Other advice changes nothing.
+    /// madvise: MADV_DONTNEED gives back what the pages held: they read
+    /// as zeros next time, as on Linux for private memory. MADV_FREE
+    /// keeps them as they are (step 5h): Linux frees such pages only
+    /// later, under memory pressure, and a write after the call keeps
+    /// the page; zeroing at once lost what another thread was writing
+    /// there. Other advice changes nothing.
     fn madvise(&mut self, p: usize, addr: u64, len: u64, advice: u64) -> i64 {
         const DONTNEED: u64 = 4;
-        const FREE: u64 = 8;
         if !addr.is_multiple_of(PAGE) {
             return -e::EINVAL;
         }
-        if advice == DONTNEED || advice == FREE {
+        if advice == DONTNEED {
             let end = addr.saturating_add(len).min(LIMIT);
             let have: Vec<u64> = self
                 .proc(p)
@@ -705,6 +723,7 @@ impl World {
                 } else {
                     0
                 },
+                retried: 0,
             });
             Ok::<u64, alaya_sys::Error>(th)
         })();
@@ -774,6 +793,7 @@ impl World {
             } else {
                 0
             },
+            retried: 0,
         });
         if flags & CLONE_CHILD_SETTID != 0 {
             self.put(p, ctid, &(tid as u32).to_le_bytes());
@@ -1005,6 +1025,21 @@ impl World {
         }
     }
 
+    /// mkdir: in Linux home; a folder that is already there, anywhere,
+    /// is EEXIST (`mkdir -p` and its like walk down from `/`).
+    fn home_mkdir(&mut self, p: usize, dirfd: u64, path: u64) -> i64 {
+        if let Ok(full) = self.at_path(p, dirfd, path)
+            && !full.starts_with("/home/")
+            && (matches!(
+                full.as_str(),
+                "/" | "/bin" | "/lib" | "/proc" | "/dev" | "/dev/pts" | "/home"
+            ) || self.lookup(p, &full).is_ok())
+        {
+            return -e::EEXIST;
+        }
+        self.home_path_op(p, dirfd, path, |h, f| h.mkdir(f))
+    }
+
     /// rename and renameat: [from folder, from, to folder, to].
     fn home_rename(&mut self, p: usize, a: [u64; 4]) -> i64 {
         let (from, to) = match (self.at_path(p, a[0], a[1]), self.at_path(p, a[2], a[3])) {
@@ -1019,6 +1054,57 @@ impl World {
         match self.home.as_mut() {
             Some(h) => h.rename(&from, &to),
             None => -e::ENOENT,
+        }
+    }
+
+    /// renameat2 (step 5h): RENAME_NOREPLACE (the target must not be
+    /// there) and RENAME_EXCHANGE (the two swap places), as Claude Code
+    /// swaps its tasks' output files. Not atomic in the store yet: three
+    /// renames, while the world does nothing else.
+    fn home_rename2(&mut self, p: usize, a: [u64; 4], flags: u64) -> i64 {
+        const NOREPLACE: u64 = 1;
+        const EXCHANGE: u64 = 2;
+        if flags == 0 {
+            return self.home_rename(p, a);
+        }
+        let (from, to) = match (self.at_path(p, a[0], a[1]), self.at_path(p, a[2], a[3])) {
+            (Ok(f), Ok(t)) => (f, t),
+            (Err(x), _) | (_, Err(x)) => return x,
+        };
+        if !from.starts_with("/home/") || !to.starts_with("/home/") {
+            return -e::EXDEV;
+        }
+        self.write_back();
+        let Some(h) = self.home.as_mut() else {
+            return -e::ENOENT;
+        };
+        match flags {
+            NOREPLACE => {
+                if h.find(&to).is_ok() {
+                    -e::EEXIST
+                } else {
+                    h.rename(&from, &to)
+                }
+            }
+            EXCHANGE => {
+                if let Err(x) = h.find(&from).and(h.find(&to)) {
+                    return x;
+                }
+                let mut aside = to.clone();
+                aside.push_str(".~alaya-swap");
+                match h.rename(&to, &aside) {
+                    0 => {}
+                    x => return x,
+                }
+                match h.rename(&from, &to) {
+                    0 => h.rename(&aside, &from),
+                    x => {
+                        let _ = h.rename(&aside, &to);
+                        x
+                    }
+                }
+            }
+            _ => -e::EINVAL,
         }
     }
 

@@ -320,6 +320,9 @@ pub struct Task {
     /// In a signal handler: the mask to go back to.
     saved_mask: Option<u64>,
     clear_tid: u64,
+    /// The page (plus one) whose fault was last answered "try again"
+    /// because another thread had just been given it.
+    retried: u64,
 }
 
 /// How a request is answered.
@@ -590,7 +593,19 @@ impl World {
         }
         match self.lazy_flags(p, page) {
             Some(f) if f != NO_ACCESS => {
-                if let Err(e) = self.map_page(p, page, f) {
+                // A page with bytes of a file is filled before the
+                // program can see it (step 5h): mapped at once, another
+                // of its threads read zeros there while this one waited
+                // for the file (Claude Code's engine crashed on such a
+                // pointer).
+                let backed = self
+                    .proc(p)
+                    .backed
+                    .range(..page + PAGE)
+                    .next_back()
+                    .is_some_and(|(_, (end, _, _))| *end > page);
+                let first = if backed { NO_ACCESS } else { f };
+                if let Err(e) = self.map_page(p, page, first) {
                     say!(
                         "{}: no page at {page:#x} on first touch: {e:?} (the world has {} KiB free)",
                         self.proc(p).name,
@@ -598,7 +613,13 @@ impl World {
                     );
                     return false;
                 }
-                self.fill_backed(p, page);
+                if backed {
+                    self.fill_backed(p, page);
+                    if let Err(e) = self.protect_page(p, page, f) {
+                        say!("{}: page at {page:#x} not opened: {e:?}", self.proc(p).name);
+                        return false;
+                    }
+                }
                 true
             }
             _ => false,
@@ -618,8 +639,10 @@ impl World {
             .collect();
         for (s, e, f, o) in parts {
             let (from, to) = (s.max(page), e.min(page + PAGE));
-            if let (Some(dst), Some(h)) = (self.bytes(p, from, to - from), self.home.as_ref()) {
-                let _ = h.read_at(f, o + (from - s), dst);
+            if let (Some(dst), Some(h)) = (self.bytes(p, from, to - from), self.home.as_ref())
+                && let Err(x) = h.read_at(f, o + (from - s), dst)
+            {
+                say!("no bytes for the page at {page:#x} from Linux home: {x}");
             }
         }
     }
@@ -1243,6 +1266,7 @@ impl World {
                 pending: 0,
                 saved_mask: None,
                 clear_tid: 0,
+                retried: 0,
             });
             self.run_thread(t, th, entry, sp)
         })();
@@ -1381,12 +1405,13 @@ impl World {
             (status >> 8) & 0xff
         };
         say!(
-            "{} ended with {code}: {} requests, {} unknown, {} bytes printed, {} left running",
+            "{} ended with {code}: {} requests, {} unknown, {} bytes printed, {} left running (world heap {} KiB in use)",
             job.name,
             job.requests,
             job.unknown,
             job.out_bytes,
-            job.leftovers
+            job.leftovers,
+            alaya_sys::heap::HEAP.used() / 1024
         );
         let Some(asker) = job.asker else {
             self.session_ended(j, code);
@@ -1627,7 +1652,14 @@ impl World {
 fn main(info: &'static StartInfo) -> ! {
     let g = start::FIRST_GIVEN;
     let mut mem = Mem::new(info);
-    alaya_sys::heap::init(&mut mem, 4).expect("heap");
+    // Its own records grow with what its programs touch: a big world
+    // (Claude Code's machines) gets a bigger heap (step 5h: 4 MiB ran out
+    // in Claude Code's second run).
+    let heap_mib = match info.untyped_bits {
+        29.. => (1 << (info.untyped_bits - 25)).min(64),
+        _ => 4,
+    };
+    alaya_sys::heap::init(&mut mem, heap_mib).expect("heap");
     let ep = g + lx::G_WORLD;
     let ntfn = g + alaya_programs::desktop::APP_G_NTFN;
     let mut scs = [0; TASKS];
@@ -1704,7 +1736,7 @@ fn main(info: &'static StartInfo) -> ! {
             continue;
         }
         if m.badge == 0 && label == lx::RUN_INSTALLED {
-            match w.start_installed(m.words[0] as usize, rep) {
+            match w.start_installed(m.words[0] as usize, m.words[1] == lx::SESSION, rep) {
                 Ok(_) => rep = w.new_rep(),
                 Err(Error::NoMemory) => {
                     let _ = alaya_sys::reply(rep, &Msg::new(lx::BUSY, &[]));
@@ -1759,6 +1791,15 @@ fn main(info: &'static StartInfo) -> ! {
             // goes on (milestone 8b, step 5a).
             let page = m.words[2] & !(PAGE - 1);
             if !w.proc(p).pages.contains_key(&page) && w.touch(p, page) {
+                w.task_mut(t).retried = 0;
+                let _ = alaya_sys::reply(rep, &Msg::new(0, &[]));
+                continue;
+            }
+            // Two threads touched the same new page at once: the other
+            // one was given it first. Try again, once; a second fault
+            // there is the program's own.
+            if w.proc(p).pages.contains_key(&page) && w.task(t).retried != page + 1 {
+                w.task_mut(t).retried = page + 1;
                 let _ = alaya_sys::reply(rep, &Msg::new(0, &[]));
                 continue;
             }

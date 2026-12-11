@@ -1153,6 +1153,7 @@ pub(crate) fn run<'a>(
     crate::m8p::run(&mut x, pass);
     if x.s.k.info.flags & alaya_sys::abi::boot_flags::CLAUDE_CODE != 0 {
         crate::m8p::claude_code(pass);
+        crate::m8p::claude_session(pass);
     }
     x
 }

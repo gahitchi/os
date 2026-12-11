@@ -26,6 +26,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use alaya_programs::files::{self as fs, st};
+use alaya_sys::say;
 
 use crate::files::{Fd, Node, O_CLOEXEC, O_NONBLOCK};
 use crate::store::Store;
@@ -33,6 +34,8 @@ use crate::{World, e};
 
 /// The folder in the person's documents.
 pub const FOLDER: &str = "Linux home";
+/// The folder in Linux home that Linux programs see as `/tmp`.
+pub const TMP: &str = ".tmp";
 /// Each folder's table of long names.
 const LONG_NAMES: &str = "~long names";
 /// The store's longest name.
@@ -126,6 +129,14 @@ impl Home {
                 Err(st::NOT_FOUND) => self.store.mkdir(docs, FOLDER).map_err(errno)?,
                 Err(x) => return Err(errno(x)),
             };
+            // Linux programs' /tmp lives here (step 5h; `Files::full_path`).
+            match self.store.lookup(f, &stored(TMP)) {
+                Ok(_) => {}
+                Err(st::NOT_FOUND) => {
+                    self.store.mkdir(f, &stored(TMP)).map_err(errno)?;
+                }
+                Err(x) => return Err(errno(x)),
+            }
             self.root.set(f);
         }
         Ok(self.root.get())
@@ -325,7 +336,25 @@ impl Home {
                 }
                 let end = ((last + 1) * PIECE).min(h.valid);
                 let mut buf = alloc::vec![0u8; (end - at) as usize];
-                store.read_at(f, at, &mut buf).map_err(errno)?;
+                // The store may answer a read with fewer bytes than asked
+                // (its own pieces): ask on for the rest, and never keep
+                // zeros for bytes it did not give (step 5h: a page of
+                // Claude Code's program read as zeros crashed it).
+                let mut got = 0;
+                while got < buf.len() {
+                    let n = store
+                        .read_at(f, at + got as u64, &mut buf[got..])
+                        .map_err(errno)?;
+                    if n == 0 {
+                        say!(
+                            "home: file {f} gave no bytes at {} of {}",
+                            at + got as u64,
+                            h.valid
+                        );
+                        return Err(-e::EIO);
+                    }
+                    got += n;
+                }
                 for (k, chunk) in buf.chunks(PIECE as usize).enumerate() {
                     let mut b = Box::new([0u8; PIECE as usize]);
                     b[..chunk.len()].copy_from_slice(chunk);
