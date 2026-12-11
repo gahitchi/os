@@ -167,10 +167,35 @@ fn decide(body: &str) -> Answer {
             end_at -= 1;
         }
         let back = &body[at..end_at];
+        if body.contains("\"toolu_alaya_99\"") {
+            // The answer to the look at Claude Code's own notes: show
+            // what it says about the step that went wrong.
+            let whole = &body[at..(at + cut).min(body.len())];
+            for line in whole.split("\\n").filter(|l| {
+                ["pin", "refus", "ERROR", "WARN", "swap"]
+                    .iter()
+                    .any(|w| l.contains(w))
+            }) {
+                let line: String = line.chars().take(600).collect();
+                eprintln!("xtask: model stand-in: its notes: {line}");
+            }
+            return Answer::Text(
+                "Alaya session: a step went wrong (its notes are in the log).".into(),
+            );
+        }
         let want = steps.get(done - 1).map_or(&[][..], |s| s.expect);
         if let Some(missing) = want.iter().find(|w| !back.contains(*w)) {
             let shown: String = back.chars().take(1500).collect();
             eprintln!("xtask: model stand-in: step {done} missing {missing:?} in {shown}");
+            // Claude Code keeps notes of its own with --debug: read them
+            // once, to show why (the session's id is in its folders).
+            if let Some(i) = back.find("/claude-1000/-home/") {
+                let id: String = back[i + 19..].chars().take(36).collect();
+                if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+                    let path = format!("/home/.claude/debug/{id}.txt");
+                    return Answer::Tool(99, "Read", obj(&[("file_path", &path)]));
+                }
+            }
             return Answer::Text(format!(
                 "Alaya session: step {done} went wrong (no \"{missing}\")."
             ));
