@@ -1381,12 +1381,13 @@ impl World {
             (status >> 8) & 0xff
         };
         say!(
-            "{} ended with {code}: {} requests, {} unknown, {} bytes printed, {} left running",
+            "{} ended with {code}: {} requests, {} unknown, {} bytes printed, {} left running (world heap {} KiB in use)",
             job.name,
             job.requests,
             job.unknown,
             job.out_bytes,
-            job.leftovers
+            job.leftovers,
+            alaya_sys::heap::HEAP.used() / 1024
         );
         let Some(asker) = job.asker else {
             self.session_ended(j, code);
@@ -1627,7 +1628,14 @@ impl World {
 fn main(info: &'static StartInfo) -> ! {
     let g = start::FIRST_GIVEN;
     let mut mem = Mem::new(info);
-    alaya_sys::heap::init(&mut mem, 4).expect("heap");
+    // Its own records grow with what its programs touch: a big world
+    // (Claude Code's machines) gets a bigger heap (step 5h: 4 MiB ran out
+    // in Claude Code's second run).
+    let heap_mib = match info.untyped_bits {
+        29.. => (1 << (info.untyped_bits - 25)).min(64),
+        _ => 4,
+    };
+    alaya_sys::heap::init(&mut mem, heap_mib).expect("heap");
     let ep = g + lx::G_WORLD;
     let ntfn = g + alaya_programs::desktop::APP_G_NTFN;
     let mut scs = [0; TASKS];

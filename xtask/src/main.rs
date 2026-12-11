@@ -1244,6 +1244,11 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
                         ));
                     }
                 }
+                // The Linux world never panics on purpose: nothing would
+                // answer the checks waiting on it (step 5h: an hour lost).
+                if line.contains("linux: PANIC") {
+                    break Err("the Linux world panicked".to_string());
+                }
                 if line.contains(PANIC_MARKER) {
                     if opts.fault.is_none() {
                         break Err("kernel panicked".to_string());
