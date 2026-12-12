@@ -578,6 +578,17 @@ test machine:
   4 MiB ran out in Claude Code's second run); the end-of-run line shows
   it. A panic of the Linux world ends the test run at once.
 
+- **Files have times** (decision 193). `stat`, `fstat`, `newfstatat`
+  and `statx` give a last-changed time (and the same last-read and
+  status-changed times): the time of the change for a Linux home file or
+  folder changed since the world started, else the world's start. Before
+  this every file said 1970, and Claude Code, which clears away old
+  files of its own when it starts, removed its first command's output
+  file before reading it (`ENOENT`). A file removed from `/tmp` is told
+  in the log ("... removed /home/.tmp/...").
+- `faccessat` and `readlinkat` read their path from the folder
+  descriptor they are given (they used the current folder).
+
 Claude Code runs with `--debug`: after a wrong step the stand-in asks it
 to read the end of its own notes (`~/.claude/debug/<session>.txt`) and
 logs the telling lines.

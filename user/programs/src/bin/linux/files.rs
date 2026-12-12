@@ -1248,7 +1248,26 @@ impl World {
         };
         let mine = matches!(node, Node::Home { .. })
             || matches!(node, Node::Dir(d) if d == "/home" || d.starts_with("/home/"));
-        self.stat_raw(p, mode, len, links, ino, mine, buf)
+        let when = match node {
+            Node::Home { id, .. } => self.home.as_ref().map_or(0, |h| h.time(*id)),
+            Node::Dir(d) => self.home_time(d),
+            _ => self.home.as_ref().map_or(0, |h| h.born()),
+        };
+        self.stat_raw(p, mode, len, links, ino, mine, when, buf)
+    }
+
+    /// When the file or folder at `path` changed (step 5h): a Linux home
+    /// one's time, or the world's start for everything else.
+    fn home_time(&self, path: &str) -> u64 {
+        let Some(h) = self.home.as_ref() else {
+            return 0;
+        };
+        if (path == "/home" || path.starts_with("/home/"))
+            && let Ok((id, _)) = h.find(path)
+        {
+            return h.time(id);
+        }
+        h.born()
     }
 
     /// `struct stat` with these fields, written at `buf`.
@@ -1262,10 +1281,18 @@ impl World {
         links: u64,
         ino: u64,
         mine: bool,
+        when: u64,
         buf: u64,
     ) -> i64 {
         let (size, o_mode, o_size, o_blksize) = crate::calls::STAT;
         let mut st = alloc::vec![0u8; size];
+        // Last read, changed and status changed: the same time (seconds
+        // and nanoseconds at 72, 88 and 104 on both processors).
+        for at in [72, 88, 104] {
+            st[at..at + 8].copy_from_slice(&(when / 1_000_000_000).to_le_bytes());
+            st[at + 8..at + 16].copy_from_slice(&(when % 1_000_000_000).to_le_bytes());
+        }
+        st[64..72].copy_from_slice(&len.div_ceil(512).to_le_bytes());
         st[0..8].copy_from_slice(&1u64.to_le_bytes());
         st[8..16].copy_from_slice(&ino.to_le_bytes());
         st[o_mode..o_mode + 4].copy_from_slice(&mode.to_le_bytes());
@@ -1305,9 +1332,10 @@ impl World {
                 return -e::ENOENT;
             };
             let ino = crate::fnv(0xcbf2_9ce4_8422_2325, full.as_bytes()) | 1;
+            let when = self.home_time(&full);
             return match home.stat(&full) {
-                Ok((len, true)) => self.stat_raw(p, S_IFDIR | 0o755, len, 2, ino, true, buf),
-                Ok((len, false)) => self.stat_raw(p, S_IFREG | 0o644, len, 1, ino, true, buf),
+                Ok((len, true)) => self.stat_raw(p, S_IFDIR | 0o755, len, 2, ino, true, when, buf),
+                Ok((len, false)) => self.stat_raw(p, S_IFREG | 0o644, len, 1, ino, true, when, buf),
                 Err(x) => x,
             };
         }
@@ -1364,6 +1392,13 @@ impl World {
         x[32..40].copy_from_slice(&u64_at(8).to_le_bytes());
         x[40..48].copy_from_slice(&len.to_le_bytes());
         x[48..56].copy_from_slice(&len.div_ceil(512).to_le_bytes());
+        // Times (struct statx_timestamp: i64 seconds, u32 nanoseconds,
+        // padding): last read, made, status changed, changed, all as
+        // `struct stat` has them.
+        for (from, to) in [(72, 64), (88, 80), (104, 96), (88, 112)] {
+            x[to..to + 8].copy_from_slice(&st[from..from + 8]);
+            x[to + 8..to + 12].copy_from_slice(&st[from + 8..from + 12]);
+        }
         // Device 0:1, as st_dev.
         x[140..144].copy_from_slice(&1u32.to_le_bytes());
         out.copy_from_slice(&x);
@@ -1422,11 +1457,13 @@ impl World {
         }
     }
 
-    pub fn access(&self, p: usize, path: u64) -> i64 {
-        let Some(path) = self.cstr(p, path) else {
-            return -e::EFAULT;
+    /// access and faccessat: whether `path` (from folder `dirfd`) is
+    /// there.
+    pub fn access(&self, p: usize, dirfd: u64, path: u64) -> i64 {
+        let full = match self.at_path(p, dirfd, path) {
+            Ok(f) => f,
+            Err(x) => return x,
         };
-        let full = self.full_path(p, &path);
         match self.lookup(p, &full) {
             Ok(_) => 0,
             Err(x) if x == -e::EACCES => 0,
@@ -1434,11 +1471,12 @@ impl World {
         }
     }
 
-    pub fn readlink(&self, p: usize, path: u64, buf: u64, len: u64) -> i64 {
-        let Some(path) = self.cstr(p, path) else {
-            return -e::EFAULT;
+    /// readlink and readlinkat (`path` from folder `dirfd`).
+    pub fn readlink(&self, p: usize, dirfd: u64, path: u64, buf: u64, len: u64) -> i64 {
+        let full = match self.at_path(p, dirfd, path) {
+            Ok(f) => f,
+            Err(x) => return x,
         };
-        let full = self.full_path(p, &path);
         let target = full
             .strip_prefix("/proc/")
             .and_then(|r| r.strip_suffix("/exe"))

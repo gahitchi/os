@@ -27,6 +27,37 @@ impl World {
         let p = self.task(t).proc;
         let sys = sys_of(nr);
         self.touch_args(p, sys, a);
+        // Requests that may change or look at Linux home files tell it
+        // the time of day first (step 5h: files have times).
+        if self.home.is_some()
+            && matches!(
+                sys,
+                Sys::Write
+                    | Sys::Writev
+                    | Sys::Pwrite
+                    | Sys::Ftruncate
+                    | Sys::Open
+                    | Sys::Openat
+                    | Sys::Mkdir
+                    | Sys::Mkdirat
+                    | Sys::Unlink
+                    | Sys::Unlinkat
+                    | Sys::Rmdir
+                    | Sys::Rename
+                    | Sys::Renameat
+                    | Sys::Renameat2
+                    | Sys::Fstat
+                    | Sys::Newfstatat
+                    | Sys::Statx
+                    | Sys::Stat
+                    | Sys::Lstat
+            )
+        {
+            let now = self.day_ns();
+            if let Some(h) = self.home.as_ref() {
+                h.set_now(now);
+            }
+        }
         let r: i64 = match sys {
             Sys::Read => return self.read(p, a[0], a[1], a[2]),
             Sys::Pread => self.pread(p, a[0], a[1], a[2], a[3]),
@@ -41,7 +72,7 @@ impl World {
             Sys::Newfstatat => self.stat_path(p, a[0], a[1], a[2], a[3]),
             Sys::Statx => self.statx(p, a[0], a[1], a[2], a[4]),
             Sys::Getrusage => self.rusage(p, a[1]),
-            Sys::Statfs => match self.access(p, a[0]) {
+            Sys::Statfs => match self.access(p, AT_CWD, a[0]) {
                 0 => self.statfs(p, a[1]),
                 x => x,
             },
@@ -49,8 +80,8 @@ impl World {
                 Some(_) => self.statfs(p, a[1]),
                 None => -e::EBADF,
             },
-            Sys::Access => self.access(p, a[0]),
-            Sys::Faccessat => self.access(p, a[1]),
+            Sys::Access => self.access(p, AT_CWD, a[0]),
+            Sys::Faccessat => self.access(p, a[0], a[1]),
             Sys::Pipe => self.pipe(p, a[0], 0),
             Sys::Pipe2 => self.pipe(p, a[0], a[1]),
             Sys::Socket => self.socket(p, a[0], a[1], a[2]),
@@ -115,8 +146,8 @@ impl World {
                 }
             }
             Sys::Fcntl => self.fcntl(p, a[0], a[1], a[2]),
-            Sys::Readlink => self.readlink(p, a[0], a[1], a[2]),
-            Sys::Readlinkat => self.readlink(p, a[1], a[2], a[3]),
+            Sys::Readlink => self.readlink(p, AT_CWD, a[0], a[1], a[2]),
+            Sys::Readlinkat => self.readlink(p, a[0], a[1], a[2], a[3]),
             Sys::Getcwd => self.getcwd(p, a[0], a[1]),
             Sys::Chdir => self.chdir(p, a[0]),
             Sys::Brk => self.brk(p, a[0]) as i64,
@@ -169,11 +200,17 @@ impl World {
             // Linux home (milestone 8b, step 3d).
             Sys::Mkdir => self.home_mkdir(p, AT_CWD, a[0]),
             Sys::Mkdirat => self.home_mkdir(p, a[0], a[1]),
-            Sys::Unlink => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, false)),
+            Sys::Unlink => {
+                let r = self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, false));
+                self.tell_removed(p, AT_CWD, a[0], r);
+                r
+            }
             Sys::Rmdir => self.home_path_op(p, AT_CWD, a[0], |h, f| h.remove(f, true)),
             Sys::Unlinkat => {
                 let dir = a[2] & 0x200 != 0;
-                self.home_path_op(p, a[0], a[1], |h, f| h.remove(f, dir))
+                let r = self.home_path_op(p, a[0], a[1], |h, f| h.remove(f, dir));
+                self.tell_removed(p, a[0], a[1], r);
+                r
             }
             Sys::Rename => self.home_rename(p, [AT_CWD, a[0], AT_CWD, a[1]]),
             Sys::Renameat => self.home_rename(p, [a[0], a[1], a[2], a[3]]),
@@ -266,19 +303,16 @@ impl World {
                 if self.put(p, a[0], &u) { 0 } else { -e::EFAULT }
             }
             Sys::ClockGettime => {
-                let t = alaya_sys::clock();
-                let hz = self.clock_hz.max(1);
-                let mut sec = t / hz;
-                let mut nsec = ((t % hz) as u128 * 1_000_000_000 / hz as u128) as u64;
                 // The time of day (REALTIME, its coarse and alarm kinds,
                 // TAI), once the network knows it (milestone 8b, step 4c);
-                // until then it counts from 1970 at boot.
-                if matches!(a[0], 0 | 5 | 8 | 11)
-                    && let Some(ns) = self.realtime_ns()
-                {
-                    sec = ns / 1_000_000_000;
-                    nsec = ns % 1_000_000_000;
-                }
+                // until then it counts from 1970 at boot, as the other
+                // clocks do.
+                let ns = if matches!(a[0], 0 | 5 | 8 | 11) {
+                    self.day_ns()
+                } else {
+                    self.since_boot_ns()
+                };
+                let (sec, nsec) = (ns / 1_000_000_000, ns % 1_000_000_000);
                 let mut b = [0u8; 16];
                 b[..8].copy_from_slice(&sec.to_le_bytes());
                 b[8..].copy_from_slice(&nsec.to_le_bytes());
@@ -1022,6 +1056,21 @@ impl World {
         match self.home.as_mut() {
             Some(h) => op(h, &full),
             None => -e::ENOENT,
+        }
+    }
+
+    /// A file removed from Linux home's scratch folder (`/tmp`) is told
+    /// in the log (step 5h: Claude Code found its command's output gone;
+    /// this shows who removed what).
+    fn tell_removed(&self, p: usize, dirfd: u64, path: u64, r: i64) {
+        if r != 0 {
+            return;
+        }
+        if let Ok(full) = self.at_path(p, dirfd, path)
+            && full.starts_with("/home/.tmp/")
+        {
+            let pr = self.proc(p);
+            alaya_sys::say!("{} (process {}) removed {full}", pr.name, pr.pid);
         }
     }
 
