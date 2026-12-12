@@ -593,14 +593,13 @@ Claude Code runs with `--debug`: after a wrong step the stand-in asks it
 to read the end of its own notes (`~/.claude/debug/<session>.txt`) and
 logs the telling lines.
 
-**Where it stands (11 December 2026):** Claude Code starts cleanly,
-talks to the stand-in, and runs its first shell command inside Alaya
-(the command's change of folder is seen), but reading the command's
-output file back fails (`ENOENT` on read), so check 151 does not pass
-yet; the job allows that while the session is being built. Its shell
-snapshot also fails (the snapshot script needs commands `/bin` does not
-have). Likely next: an open file that is renamed over or removed must
-stay readable (Linux keeps it until closed), and more commands in `/bin`.
+**Where it stands (12 December 2026):** with files carrying times,
+Claude Code's whole scripted session passes on GitHub's test machine
+(check 151): it runs a shell command inside Alaya, reads the file,
+edits it and commits with git, every step checked by the stand-in. Its
+shell snapshot still fails (the snapshot script needs commands `/bin`
+does not have); the session works without it. The job still allows a
+failure while the session settles.
 
 ## Next
 
