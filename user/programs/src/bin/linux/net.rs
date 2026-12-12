@@ -839,6 +839,19 @@ impl World {
         let since = us_now.saturating_sub(at * 1000);
         Some(ms * 1_000_000 + since * 1000)
     }
+
+    /// Nanoseconds since boot.
+    pub fn since_boot_ns(&self) -> u64 {
+        let t = alaya_sys::clock();
+        let hz = self.clock_hz.max(1);
+        (t / hz) * 1_000_000_000 + ((t % hz) as u128 * 1_000_000_000 / hz as u128) as u64
+    }
+
+    /// The time of day (ns since 1970): the network's, or, until it
+    /// knows, the time since boot counted from 1970.
+    pub fn day_ns(&mut self) -> u64 {
+        self.realtime_ns().unwrap_or_else(|| self.since_boot_ns())
+    }
 }
 
 impl Socket {

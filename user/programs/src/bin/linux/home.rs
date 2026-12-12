@@ -78,6 +78,14 @@ pub struct Home {
     pub last_save: u64,
     /// Open files, by the store's number.
     held: RefCell<BTreeMap<u64, Held>>,
+    /// The time of day (ns since 1970) of the request being answered,
+    /// and of the first one: files and folders get times from it
+    /// (step 5h: programs sweep away files that look years old, and
+    /// with no times every file looked 56 years old).
+    now: Cell<u64>,
+    born: Cell<u64>,
+    /// When each file or folder was last changed this run.
+    changed: RefCell<BTreeMap<u64, u64>>,
 }
 
 /// A store answer as a Linux error.
@@ -112,7 +120,41 @@ impl Home {
             unsaved: Cell::new(false),
             last_save: 0,
             held: RefCell::new(BTreeMap::new()),
+            now: Cell::new(0),
+            born: Cell::new(0),
+            changed: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// The time of day now (ns since 1970), for the changes that follow.
+    pub fn set_now(&self, ns: u64) {
+        self.now.set(ns);
+        if self.born.get() == 0 {
+            self.born.set(ns);
+        }
+    }
+
+    /// File or folder `f` changes now.
+    fn mark(&self, f: u64) {
+        if self.now.get() != 0 {
+            self.changed.borrow_mut().insert(f, self.now.get());
+        }
+    }
+
+    /// When file or folder `f` last changed: this run's change, or the
+    /// world's start for one not changed since (never older: what a
+    /// program may sweep away as old is never something new).
+    pub fn time(&self, f: u64) -> u64 {
+        self.changed
+            .borrow()
+            .get(&f)
+            .copied()
+            .unwrap_or(self.born.get())
+    }
+
+    /// When the world started (the time of things that never change).
+    pub fn born(&self) -> u64 {
+        self.born.get()
     }
 
     /// The store, as the person logged in.
@@ -227,6 +269,8 @@ impl Home {
         if kept != name {
             self.set_long_name(dir, &kept, Some(name))?;
         }
+        self.mark(dir);
+        self.mark(f);
         Ok(f)
     }
 
@@ -406,6 +450,7 @@ impl Home {
             h.size = h.size.max(end);
             Ok(h.dirty.len() >= GIVE_AT)
         })?;
+        self.mark(f);
         if many {
             self.give(f)?;
         }
@@ -429,7 +474,9 @@ impl Home {
             h.size = len;
             h.resized = true;
             Ok(())
-        })
+        })?;
+        self.mark(f);
+        Ok(())
     }
 
     /// Give the written pieces of file `f` to the store.
@@ -551,6 +598,7 @@ impl Home {
         };
         self.store.truncate(id, 0).map_err(errno)?;
         self.unsaved.set(true);
+        self.mark(id);
         Ok(id)
     }
 
@@ -595,6 +643,7 @@ impl Home {
             if kept != name {
                 self.set_long_name(dir, &kept, None)?;
             }
+            self.mark(dir);
             Ok(())
         })();
         if r.is_ok() {
@@ -641,6 +690,8 @@ impl Home {
             if tk != tname {
                 self.set_long_name(tdir, &tk, Some(tname))?;
             }
+            self.mark(fdir);
+            self.mark(tdir);
             Ok(())
         })();
         if r.is_ok() {
