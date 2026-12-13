@@ -291,6 +291,20 @@ impl Store {
         Ok(self.call(fs::LOOKUP, &[dir, n])?[1])
     }
 
+    /// The private file `name` in `dir` the asking job could be handed
+    /// (the Linux world only; decision 64), or none.
+    pub fn job_private(&self, dir: u64, name: &str) -> Result<Option<u64>, Status> {
+        let n = Self::name(name)?;
+        let f = self.call(fs::JOB_PRIVATE, &[dir, n])?[1];
+        Ok((f != 0).then_some(f))
+    }
+
+    /// The person hands their private `file` to `app`'s job (the
+    /// desktop, after the person said yes; decision 64).
+    pub fn job_hand(&self, app: u64, file: u64) -> Result<(), Status> {
+        self.call(fs::JOB_HAND, &[app, file]).map(|_| ())
+    }
+
     /// The file `name` in `dir`, made if it is not there.
     pub fn open(&self, dir: u64, name: &str) -> Result<u64, Status> {
         let n = Self::name(name)?;

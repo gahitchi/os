@@ -15,7 +15,7 @@
 //! 4. a shell command that keeps the change in git and shows the result;
 //! 5. a closing sentence ([`DONE`]), only when every tool's answer was
 //!    the expected one; otherwise a sentence naming the step that went
-//!    wrong, which fails check 151.
+//!    wrong, which fails check 152.
 //!
 //! Requests without tools (Claude Code's small side questions) get a
 //! short answer. Every request is logged on this machine's error output.

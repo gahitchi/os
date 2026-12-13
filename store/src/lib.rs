@@ -210,6 +210,9 @@ pub mod what {
     /// Kept from a job although its checks did not pass: the person chose
     /// to, with one deliberate click (rule R5).
     pub const ANYWAY: u64 = 256;
+    /// A private file the person handed to a job's program (decision 64):
+    /// that app may have sent it online. Nothing in it changed.
+    pub const HANDED: u64 = 512;
 }
 
 /// One recorded read: an app opened this version of a document.

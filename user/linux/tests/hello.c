@@ -116,6 +116,25 @@ int main(int argc, char **argv)
         if (s >= 0)
             sys1(NR_close, s);
     }
+    /* "private": read a private file of the person's in Linux home
+     * (milestone 8b, step 5i; decision 64). On a side copy it is not
+     * there for this program until the person hands it over; it waits
+     * while Alaya asks. */
+    if (argc > 1 && rt_streq(argv[1], "private")) {
+        char got[64];
+        long fd = sys6(NR_openat, AT_FDCWD, (long)"/home/passport.txt", O_RDONLY, 0, 0, 0);
+        long n = fd >= 0 ? sys3(NR_read, fd, (long)got, sizeof got - 1) : -1;
+        if (fd >= 0)
+            sys1(NR_close, fd);
+        if (n > 0) {
+            got[n] = 0;
+            rt_puts("private: handed over: ");
+            rt_puts(got);
+            rt_puts("\n");
+        } else {
+            rt_puts(fd == -2 /* ENOENT */ ? "private: kept back\n" : "private: failed\n");
+        }
+    }
     rt_puts("goodbye\n");
     return 0;
 }

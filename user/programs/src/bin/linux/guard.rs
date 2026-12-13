@@ -25,7 +25,7 @@ use alaya_programs::desktop::{self as dk, program_rules as pr};
 use alaya_programs::linux as lx;
 use alaya_sys::say;
 
-use crate::World;
+use crate::{Ans, Block, World, e};
 
 /// Milliseconds between looks at the person's answer.
 const LOOK_MS: u64 = 100;
@@ -44,6 +44,9 @@ struct Held {
     place: String,
     port: u16,
     ip: u32,
+    /// Not a place: a private file of the person's it asked for by name
+    /// (decision 64).
+    file: Option<u64>,
     ticket: u64,
     /// The desktop shows it.
     shown: bool,
@@ -59,6 +62,8 @@ pub struct Guard {
     allowed: Vec<String>,
     /// And no to these.
     refused: Vec<String>,
+    /// Private files the person did not hand over, this run.
+    kept_back: Vec<u64>,
     held: Option<Held>,
 }
 
@@ -69,6 +74,7 @@ impl Guard {
             window,
             allowed: Vec::new(),
             refused: Vec::new(),
+            kept_back: Vec::new(),
             held: None,
         }
     }
@@ -111,7 +117,9 @@ impl World {
         let now = alaya_sys::rt::now_ms();
         match &g.held {
             // One question at a time: another place waits its turn.
-            Some(h) if !h.place.eq_ignore_ascii_case(&place) => return Verdict::Wait,
+            Some(h) if h.file.is_some() || !h.place.eq_ignore_ascii_case(&place) => {
+                return Verdict::Wait;
+            }
             Some(h) if now < h.next_ms => return Verdict::Wait,
             Some(_) => {}
             None => {
@@ -125,6 +133,7 @@ impl World {
                     place: place.clone(),
                     port,
                     ip,
+                    file: None,
                     ticket,
                     shown: false,
                     next_ms: 0,
@@ -162,6 +171,24 @@ impl World {
                 _ => return Verdict::Wait,
             };
             let h = g.held.take().unwrap();
+            if let Some(f) = h.file {
+                // Handed over: the store shows it to the job from now on
+                // (the desktop told it). Kept back: "no such file".
+                say!(
+                    "{}: you {} {}",
+                    lx::PROGRAMS[which].name,
+                    if v == Verdict::Go {
+                        "handed over your private file"
+                    } else {
+                        "kept back your private file"
+                    },
+                    h.place
+                );
+                if v == Verdict::No {
+                    g.kept_back.push(f);
+                }
+                return v;
+            }
             say!(
                 "{}: you {} {} port {}",
                 lx::PROGRAMS[which].name,
@@ -180,7 +207,10 @@ impl World {
             }
             return v;
         }
-        let (name, ip, port) = (h.place.clone(), h.ip, h.port);
+        let (name, ip, port) = match h.file {
+            Some(f) => (h.place.clone(), f, u64::from(h.port) | pr::HOLD_FILE << 32),
+            None => (h.place.clone(), u64::from(h.ip), u64::from(h.port)),
+        };
         let b = name.as_bytes();
         let b = &b[..b.len().min(pr::NAME_MAX)];
         for (k, part) in b.chunks(24).enumerate() {
@@ -197,14 +227,7 @@ impl World {
                 return Verdict::Wait;
             }
         }
-        let r = self.desktop_ask(&[
-            pr::HOLD,
-            ticket,
-            which as u64,
-            u64::from(ip),
-            u64::from(port),
-            window,
-        ]);
+        let r = self.desktop_ask(&[pr::HOLD, ticket, which as u64, ip, port, window]);
         if r[0] == dk::OK
             && let Some(h) = self.jobs[j]
                 .as_mut()
@@ -214,6 +237,68 @@ impl World {
             h.shown = true;
         }
         Verdict::Wait
+    }
+
+    /// Process `p` names `path` (from `dirfd`): if it is a private file
+    /// of the person's that its approved program's side copy hides, the
+    /// request waits while Alaya asks the person to hand it over
+    /// (decision 64). The answer for now, or none to go on as usual.
+    pub fn private_asked(&mut self, p: usize, dirfd: u64, path: u64) -> Option<Ans> {
+        let j = self.proc(p).job;
+        self.jobs[j].as_ref()?.guard.as_ref()?;
+        let full = self.at_path(p, dirfd, path).ok()?;
+        if !full.starts_with("/home/") {
+            return None;
+        }
+        let home = self.home.as_ref()?;
+        if home.find(&full) != Err(-e::ENOENT) {
+            return None;
+        }
+        let (dir, leaf) = home.parent(&full).ok()?;
+        let f = home.store().job_private(dir, leaf).ok()??;
+        let g = self.jobs[j].as_mut()?.guard.as_mut()?;
+        if g.kept_back.contains(&f) {
+            return None;
+        }
+        // One question at a time: another waits its turn.
+        if let Some(h) = &g.held {
+            if h.file == Some(f) {
+                return Some(self.answer_hold(j));
+            }
+            return Some(Ans::Wait(Block::Retry));
+        }
+        self.tickets += 1;
+        let ticket = self.tickets;
+        say!(
+            "{} wants your private file {leaf}: held, asking you",
+            lx::PROGRAMS[g.which].name
+        );
+        g.held = Some(Held {
+            place: String::from(leaf),
+            port: 0,
+            ip: 0,
+            file: Some(f),
+            ticket,
+            shown: false,
+            next_ms: 0,
+        });
+        Some(self.answer_hold(j))
+    }
+
+    /// Look at a held private file's question: go on once answered (the
+    /// request runs again and finds the file, or does not).
+    fn answer_hold(&mut self, j: usize) -> Ans {
+        let due = self.jobs[j]
+            .as_ref()
+            .and_then(|x| x.guard.as_ref())
+            .and_then(|g| g.held.as_ref())
+            .is_none_or(|h| alaya_sys::rt::now_ms() >= h.next_ms);
+        if due {
+            // Answered: the request, asked again, finds the file handed
+            // over, or is told "no such file".
+            let _ = self.look_at_hold(j);
+        }
+        Ans::Wait(Block::Retry)
     }
 
     /// Job `j` ended: a question still up for it goes away.

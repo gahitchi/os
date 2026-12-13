@@ -365,3 +365,70 @@ fn a_rehearsal_shows_what_was_read_and_changed_then_leaves_nothing() {
     assert!(s.lookup(1, docs, b"new.txt").is_err());
     assert!(s.job_trace(side).is_err());
 }
+
+#[test]
+fn private_files_stay_hidden_until_the_person_hands_one_over() {
+    let mut s = fresh();
+    let w = site(&mut s);
+    let secret = s.create(1, EDITOR, w.folder, b"keys.txt", false).unwrap();
+    put(&mut s, 1, EDITOR, secret, b"hunter2");
+    let other = s.create(1, EDITOR, w.folder, b"bank.txt", false).unwrap();
+    put(&mut s, 1, EDITOR, other, b"1234");
+    s.set_private(1, secret, true).unwrap();
+    s.set_private(1, other, true).unwrap();
+    s.commit(25).unwrap();
+    let side = s
+        .job_start(1, HELPER, b"job", &rules(&w, check::NOTHING_LOST), 30)
+        .unwrap();
+    let job = s.job(side).unwrap();
+    // Hidden; found by name only as one it may be handed.
+    assert!(!s.job_sees(&job, secret).unwrap());
+    assert!(s.job_sees(&job, w.index).unwrap());
+    assert_eq!(
+        s.job_private_named(&job, w.folder, b"keys.txt").unwrap(),
+        Some(secret)
+    );
+    assert_eq!(
+        s.job_private_named(&job, w.folder, b"index.html").unwrap(),
+        None
+    );
+    assert_eq!(
+        s.job_private_named(&job, w.folder, b"nothing").unwrap(),
+        None
+    );
+    // Outside its folder: never.
+    s.set_private(1, w.outside, true).unwrap();
+    let docs = s.root(Class::Documents);
+    assert_eq!(s.job_private_named(&job, docs, b"diary.txt").unwrap(), None);
+    assert_eq!(s.job_hand(side, w.outside), Err(Error::BadRequest));
+    // Not private: nothing to hand.
+    assert_eq!(s.job_hand(side, w.index), Err(Error::BadRequest));
+    // One handed: only that one shows.
+    s.job_hand(side, secret).unwrap();
+    s.job_hand(side, secret).unwrap();
+    s.commit(40).unwrap();
+    let job = s.job(side).unwrap();
+    assert_eq!(job.handed, vec![secret]);
+    assert!(s.job_sees(&job, secret).unwrap());
+    assert!(!s.job_sees(&job, other).unwrap());
+    assert_eq!(
+        s.job_private_named(&job, w.folder, b"keys.txt").unwrap(),
+        None
+    );
+    // On record: handed to the helper.
+    let newest = s.history(1).unwrap().iter().map(|m| m.cn).max().unwrap();
+    let ch = s.changes(1, newest).unwrap();
+    assert!(
+        ch.iter()
+            .any(|c| c.app == HELPER && c.file == secret && c.what & what::HANDED != 0),
+        "{ch:?}"
+    );
+    // It survives a restart, and goes with the job.
+    let disk = s.into_disk();
+    let mut s = Store::open(disk, &MACHINE).unwrap();
+    s.unlock(1, &ALICE).unwrap();
+    assert_eq!(s.job(side).unwrap().handed, vec![secret]);
+    s.job_discard(side).unwrap();
+    s.commit(50).unwrap();
+    assert!(s.jobs(1).unwrap().is_empty());
+}
