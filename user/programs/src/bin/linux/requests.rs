@@ -58,6 +58,19 @@ impl World {
                 h.set_now(now);
             }
         }
+        // A private file of the person's, hidden on a side copy: an
+        // approved program that names it waits while Alaya asks the
+        // person to hand it over (decision 64).
+        let named = match sys {
+            Sys::Open | Sys::Stat | Sys::Lstat | Sys::Access => Some((AT_CWD, a[0])),
+            Sys::Openat | Sys::Newfstatat | Sys::Statx | Sys::Faccessat => Some((a[0], a[1])),
+            _ => None,
+        };
+        if let Some((dirfd, path)) = named
+            && let Some(ans) = self.private_asked(p, dirfd, path)
+        {
+            return ans;
+        }
         let r: i64 = match sys {
             Sys::Read => return self.read(p, a[0], a[1], a[2]),
             Sys::Pread => self.pread(p, a[0], a[1], a[2], a[3]),

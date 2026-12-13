@@ -102,14 +102,18 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     downloads(pass);
 
     // ---- 148. Claude Code's rules screen (step 5f). (Claude Code itself,
-    // on GitHub's test machine only, is 150.)
+    // on GitHub's test machine only, is 151.)
     rules_screen(x, pass);
 
     // ---- 149. A place not on its list waits for the person (step 5g).
     held_connection(x, pass);
+
+    // ---- 150. A private file is handed over one at a time (step 5i).
+    private_handed(x, pass);
 }
 
-/// Check 150 (148 before step 5f, 149 before step 5g; decision 189), on GitHub's test machine
+/// Check 151 (148 before step 5f, 149 before step 5g, 150 before step
+/// 5i; decision 189), on GitHub's test machine
 /// only (boot flag `claude-code`): the Linux world downloads Claude Code
 /// from Anthropic
 /// over the real internet, the way the person chose (decision 185), and
@@ -157,8 +161,8 @@ pub(crate) fn claude_code(pass: &mut dyn FnMut(&str)) {
 const SESSION_SAYS: &str =
     "Alaya session: ran a command, read, edited and committed; every step checked.\n";
 
-/// Check 151 (milestone 8b, step 5h; decision 192), on GitHub's test
-/// machine only, after 150: a real working session. Claude Code gets one
+/// Check 152 (151 before step 5i; milestone 8b, step 5h; decision 192),
+/// on GitHub's test machine only, after 151: a real working session. Claude Code gets one
 /// task and does it with its own tools in Linux home: a shell command
 /// that makes a folder, a file and a git history, reading the file,
 /// editing it, and keeping the change in git. Its answers come from the
@@ -419,5 +423,110 @@ fn held_connection(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     );
     pass(
         "a program whose rules you approved reaches only the places its maker names: anywhere else its connection waits while Alaya asks you, yes lets it through for that run, no is \"not permitted\", and the next run asks again",
+    );
+}
+
+/// Check 150 (milestone 8b, step 5i; decision 64): on a side copy, the
+/// person's private files in Linux home are invisible to a program Alaya
+/// downloads. When it asks for one by name, it waits while Alaya asks the
+/// person: "hand over" lets it read that one file (and the history says
+/// it was given to it, so it may have been sent online); "keep back"
+/// answers "no such file". The test publisher's program stands in for
+/// Claude Code.
+fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
+    if !crate::m8n::TEST_INTERNET.load(SeqCst) {
+        pass("a private file handed over (skipped: no test internet here)");
+        return;
+    }
+    let slow = 30_000;
+    let ep = x.ep;
+    let person = x.session()[2];
+    let term = x.files_as(person, fs::app_id(role::TERMINAL));
+    let w = x.wait_window(role::TERMINAL);
+    ask(ep, dk::RAISE, &[w]);
+    let screen = || (ask(ep, dk::STATE, &[])[5] >> 48) & 0xf;
+    let me = x.files();
+    // The person's private file in Linux home.
+    let docs = me.root(fs::DOCS);
+    let home = me.lookup(docs, "Linux home").expect("Linux home");
+    let name = b"passport.txt";
+    me.buf()[..name.len()].copy_from_slice(name);
+    let r = me.call(fs::CREATE, &[home, 0, name.len() as u64]);
+    assert!(r[0] == fs::st::OK, "could not make passport.txt");
+    let passport = r[1];
+    me.buf()[..8].copy_from_slice(b"AB123456");
+    assert!(me.call(fs::WRITE, &[passport, 0, 8])[0] == fs::st::OK);
+    assert!(me.call(fs::PRIVATE, &[passport, 1])[0] == fs::st::OK);
+    me.call(fs::SAVE, &[]);
+    // On a side copy it asks for it: held, and the person is asked.
+    assert!(
+        x.keys("claude private{enter}", || screen() == 6, slow)
+            && x.keys("{enter}", || screen() == 7, slow),
+        "asking for a private file by name did not wait for the person"
+    );
+    assert!(
+        !log_has(&term, "private:"),
+        "the program went on before you answered"
+    );
+    // Handed over: it reads it.
+    assert!(
+        x.keys(
+            "{enter}",
+            || screen() == 3
+                && log_has(&term, "private: handed over: AB123456\ngoodbye\n[exit 0]\n"),
+            slow
+        ),
+        "the private file handed over could not be read"
+    );
+    assert!(
+        x.keys("t", || screen() == 0, slow),
+        "throwing the work away did nothing"
+    );
+    // In the history: given to the Linux world, so it may have been sent
+    // online.
+    let h = me.call(fs::HISTORY, &[]);
+    assert!(h[0] == fs::st::OK && h[1] > 0);
+    // (Newest first: (moment, time) pairs.)
+    let mut moments = [0u64; 8];
+    let n = (h[1] as usize).min(8);
+    for (i, m) in moments.iter_mut().take(n).enumerate() {
+        *m = u64::from_le_bytes(me.buf()[16 * i..16 * i + 8].try_into().unwrap());
+    }
+    let handed = moments[..n].iter().any(|&cn| {
+        let r = me.call(fs::CHANGES, &[cn]);
+        let b = me.buf();
+        r[0] == fs::st::OK
+            && (0..r[1] as usize).any(|i| {
+                let w = |k: usize| {
+                    u64::from_le_bytes(b[24 * i + 8 * k..24 * i + 8 * k + 8].try_into().unwrap())
+                };
+                w(0) == fs::app_id(role::LINUX) && w(1) == passport && w(2) & fs::what::HANDED != 0
+            })
+    });
+    assert!(
+        handed,
+        "the history does not say the private file was handed over"
+    );
+    // The next run asks again; kept back, it is "no such file".
+    assert!(
+        x.keys("claude private{enter}", || screen() == 6, slow)
+            && x.keys("{enter}", || screen() == 7, slow),
+        "the next run did not ask again"
+    );
+    assert!(
+        x.keys(
+            "{escape}",
+            || screen() == 3 && log_has(&term, "private: kept back\ngoodbye\n[exit 0]\n"),
+            slow
+        ),
+        "a private file kept back was not hidden"
+    );
+    assert!(
+        x.keys("t", || screen() == 0, slow),
+        "throwing the work away did nothing"
+    );
+    me.call(fs::PRIVATE, &[passport, 0]);
+    pass(
+        "on a side copy your private files are invisible to a program Alaya downloads: when it asks for one, it waits while Alaya asks you; handed over, it reads that one file and your history says so; kept back, it is \"no such file\"",
     );
 }

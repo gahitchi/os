@@ -208,7 +208,7 @@ impl Home {
     }
 
     /// The folder holding `path`, and its last name.
-    fn parent<'a>(&self, path: &'a str) -> Result<(u64, &'a str), i64> {
+    pub fn parent<'a>(&self, path: &'a str) -> Result<(u64, &'a str), i64> {
         let parts = Self::parts(path);
         let Some((&leaf, up)) = parts.split_last() else {
             return Err(-e::EEXIST);

@@ -59,6 +59,11 @@ pub const CHECKLIST_LINES: usize = 24;
 
 const K_JOB: u64 = 10;
 const K_JOB_SAME: u64 = 11;
+/// A private file the person handed to the job (decision 64).
+const K_JOB_HANDED: u64 = 12;
+
+/// At most this many private files are handed to one job.
+pub const HANDED_MAX: usize = 16;
 
 fn k_job(side: u64) -> Key {
     Key(RECORDS | K_JOB, side)
@@ -66,6 +71,10 @@ fn k_job(side: u64) -> Key {
 
 fn k_job_same(side: u64, i: u64) -> Key {
     Key(RECORDS | K_JOB_SAME, side << 8 | i)
+}
+
+fn k_job_handed(side: u64, i: u64) -> Key {
+    Key(RECORDS | K_JOB_HANDED, side << 8 | i)
 }
 
 /// The rules of one job, as the person approved them.
@@ -94,6 +103,9 @@ pub struct Job {
     pub done: bool,
     /// The moment it started from (its checklist's version).
     pub fork: u64,
+    /// The person's private files handed to it, one at a time (decision
+    /// 64): only these of their private files does it see.
+    pub handed: Vec<FileId>,
 }
 
 /// One check's result.
@@ -325,6 +337,15 @@ impl<D: Disk> Store<D> {
                     .map(|(_, v)| FileId(word(&v, 0)))
                     .collect()
             };
+            let handed = {
+                let Store { dev, branches, .. } = self;
+                let b = branches.get_mut(&p).ok_or(Error::Locked)?;
+                b.trees[Class::Apps as usize]
+                    .collect(dev, &b.keys, k_job_handed(k.1, 0), k_job_handed(k.1, 0xff))?
+                    .into_iter()
+                    .map(|(_, v)| FileId(word(&v, 0)))
+                    .collect()
+            };
             let checks = word(&v, 2);
             let cl = word(&v, 3);
             out.push(Job {
@@ -340,6 +361,7 @@ impl<D: Disk> Store<D> {
                 started: word(&v, 4),
                 done: checks & DONE != 0,
                 fork: info.fork,
+                handed,
             });
         }
         Ok(out)
@@ -370,6 +392,71 @@ impl<D: Disk> Store<D> {
             return Ok(false);
         }
         self.inside(job.side, f, job.rules.folder)
+    }
+
+    /// Does the job's program see `f` at all? Not the person's private
+    /// files, except those handed to it (decision 64).
+    pub fn job_sees(&mut self, job: &Job, f: FileId) -> Result<bool, Error> {
+        Ok(job.handed.contains(&f) || !self.is_private(job.owner, f)?)
+    }
+
+    /// A private file of the person's in the job's folder, by its name in
+    /// folder `dir` (as the job sees the folder): the one it may be
+    /// handed, if it asks for it by name. Never for one that is not
+    /// private (those it sees anyway) or one outside its folder.
+    pub fn job_private_named(
+        &mut self,
+        job: &Job,
+        dir: FileId,
+        name: &[u8],
+    ) -> Result<Option<FileId>, Error> {
+        if !self.job_may(job, dir, false)? || !self.job_sees(job, dir)? {
+            return Ok(None);
+        }
+        let f = match self.lookup(job.side, dir, name) {
+            Ok(f) => f,
+            Err(Error::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if self.job_sees(job, f)? || !self.job_may(job, f, false)? {
+            return Ok(None);
+        }
+        Ok(Some(f))
+    }
+
+    /// The person hands private file `f` to the job (decision 64): from
+    /// now on its program sees it, may read it and, when the rules let
+    /// it, change it on the side. Only the person does this (the store
+    /// server lets only Alaya's own programs ask), one file at a time,
+    /// and it is in the history as given to that app, which may send it
+    /// online: a change marked [`what::HANDED`]. The job's program is
+    /// marked as having read a private file when it reads it.
+    pub fn job_hand(&mut self, side: Person, f: FileId) -> Result<(), Error> {
+        let j = self.job(side)?;
+        if j.done || !self.is_private(j.owner, f)? || !self.job_may(&j, f, false)? {
+            return Err(Error::BadRequest);
+        }
+        if j.handed.contains(&f) {
+            return Ok(());
+        }
+        if j.handed.len() >= HANDED_MAX {
+            return Err(Error::Full);
+        }
+        self.room(2, false)?;
+        let id = side & !SIDE_FLAG;
+        let i = j.handed.len() as u64;
+        {
+            let Store { dev, branches, .. } = self;
+            let b = branches.get_mut(&j.owner).ok_or(Error::Locked)?;
+            b.trees[Class::Apps as usize].insert(
+                dev,
+                &b.keys,
+                k_job_handed(id, i),
+                words(&[f.0]),
+            )?;
+            b.touched = true;
+        }
+        self.note(j.owner, j.app, f, what::HANDED)
     }
 
     /// The program says it is done: from now on it can change nothing,
@@ -683,6 +770,9 @@ impl<D: Disk> Store<D> {
         t.remove(dev, &b.keys, k_job(id))?;
         for i in 0..KEEP_SAME_MAX as u64 {
             t.remove(dev, &b.keys, k_job_same(id, i))?;
+        }
+        for i in 0..HANDED_MAX as u64 {
+            t.remove(dev, &b.keys, k_job_handed(id, i))?;
         }
         b.touched = true;
         Ok(())

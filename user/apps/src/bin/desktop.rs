@@ -195,6 +195,9 @@ enum JobStage {
         which: usize,
         place: String,
         port: u16,
+        /// Not a place: the person's private file it asked for by name,
+        /// on a side copy (decision 64; `place` is its name).
+        file: Option<u64>,
     },
 }
 
@@ -2654,11 +2657,19 @@ impl Desk {
                     .iter()
                     .find(|x| u64::from(x.id) == w[5] && x.owner == role::TERMINAL)
                     .map_or(0, |x| x.id);
-                say!(
-                    "{} wants {place} port {}: not on its list, asking you",
-                    lx::PROGRAMS[which].name,
-                    w[4]
-                );
+                let file = (w[4] >> 32 == pr::HOLD_FILE).then_some(w[3]);
+                if file.is_some() {
+                    say!(
+                        "{} wants your private file {place}: asking you",
+                        lx::PROGRAMS[which].name
+                    );
+                } else {
+                    say!(
+                        "{} wants {place} port {}: not on its list, asking you",
+                        lx::PROGRAMS[which].name,
+                        w[4]
+                    );
+                }
                 self.hold_answer = None;
                 self.job = Some(JobScreen {
                     win,
@@ -2669,6 +2680,7 @@ impl Desk {
                         which,
                         place,
                         port: w[4] as u16,
+                        file,
                     },
                 });
                 self.damage_all();
@@ -2767,11 +2779,19 @@ impl Desk {
                     ticket,
                     which,
                     place,
+                    file,
                     ..
                 },
                 Key::Escape,
             ) => {
-                say!("{}: you did not allow {place}", lx::PROGRAMS[*which].name);
+                if file.is_some() {
+                    say!(
+                        "{}: you kept back your private file {place}",
+                        lx::PROGRAMS[*which].name
+                    );
+                } else {
+                    say!("{}: you did not allow {place}", lx::PROGRAMS[*which].name);
+                }
                 let ticket = *ticket;
                 self.job = None;
                 self.hold_answer = Some((ticket, dk::program_rules::NO));
@@ -2936,6 +2956,31 @@ impl Desk {
                     j.win,
                     [event::JOB, dk::job_event::PROGRAM_OK, ticket, how, 0],
                 );
+            }
+            JobStage::Hold {
+                ticket,
+                which,
+                place,
+                file: Some(f),
+                ..
+            } => {
+                // Handed over: the store shows it to the Linux world's
+                // side copy from now on, and the history says so.
+                let ok = s.job_hand(fs::app_id(role::LINUX), f);
+                say!(
+                    "{}: {}",
+                    lx::PROGRAMS[which].name,
+                    match ok {
+                        Ok(()) => alloc::format!("you handed over your private file {place}"),
+                        Err(e) => alloc::format!("could not hand over {place}: {e}"),
+                    }
+                );
+                let answer = if ok.is_ok() {
+                    dk::program_rules::YES
+                } else {
+                    dk::program_rules::NO
+                };
+                self.hold_answer = Some((ticket, answer));
             }
             JobStage::Hold {
                 ticket,
@@ -3146,6 +3191,51 @@ impl Desk {
                     ),
                     ok: "Start",
                     no: "Cancel",
+                    field: None,
+                    empty: "",
+                }
+            }
+            JobStage::Hold {
+                which,
+                place,
+                file: Some(_),
+                ..
+            } => {
+                let p = &lx::PROGRAMS[*which];
+                let to = if p.connects.is_empty() {
+                    String::from("the places you allow it")
+                } else {
+                    let mut l = String::new();
+                    for (k, c) in lx::maker_places(*which).enumerate() {
+                        if k > 0 {
+                            l.push_str(", ");
+                        }
+                        l.push_str(c);
+                    }
+                    l
+                };
+                JobView {
+                    title: alloc::format!("{} wants your private file {place}", capital(p.name)),
+                    hint: String::from(
+                        "It waits until you answer. Until now it could not see the file at all.",
+                    ),
+                    rows: alloc::vec![
+                        alloc::format!(
+                            "Hand over: it may read this one file, and may send what is in it to {to}   ·   in your history as sent online"
+                        ),
+                        String::from(
+                            "Only this file: your other private files stay invisible to it   ·   enforced"
+                        ),
+                        String::from(
+                            "Keep back: it hears \"no such file\" and is not asked again this time   ·   enforced"
+                        ),
+                    ],
+                    mark: false,
+                    foot: String::from(
+                        "Your private files stay invisible to it unless you hand them over, one at a time.",
+                    ),
+                    ok: "Hand over",
+                    no: "Keep back",
                     field: None,
                     empty: "",
                 }

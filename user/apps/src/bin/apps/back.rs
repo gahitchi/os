@@ -66,6 +66,8 @@ fn verb(w: u64) -> &'static str {
         "put back"
     } else if w & what::KEPT != 0 {
         "kept"
+    } else if w & what::HANDED != 0 {
+        "was handed (and may have sent online) your private file"
     } else if w & what::DELETED != 0 {
         "deleted"
     } else if w & what::CREATED != 0 {

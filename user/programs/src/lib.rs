@@ -710,6 +710,18 @@ pub mod files {
     /// bytes), the name (32 bytes). Alaya's own programs only.
     pub const CONNECTIONS: u64 = 94;
     pub const CONNECTION_BYTES: usize = 88;
+    /// Private files handed over one at a time (milestone 8b, step 5i;
+    /// decision 64).
+    /// JOB_HAND: app, file: the person hands their private `file` to
+    /// `app`'s job; from now on its program sees it, and the history says
+    /// it was given to that app. Alaya's own programs only (the desktop,
+    /// after the person said yes).
+    pub const JOB_HAND: u64 = 95;
+    /// JOB_PRIVATE: folder, name length (the name in the transfer pages)
+    /// → the private file of that name the asking job could be handed, or
+    /// 0. The Linux world only, for its own job: it asks the person
+    /// instead of answering "no such file" at once.
+    pub const JOB_PRIVATE: u64 = 96;
     pub const ANSWERS_PER_DAY: u64 = 10;
     /// A question on Alaya's fixed list.
     pub const fn question_ok(q: u64) -> bool {
@@ -788,6 +800,8 @@ pub mod files {
         pub const FORGOTTEN: u64 = 32;
         pub const RESTORED: u64 = 64;
         pub const KEPT: u64 = 128;
+        /// A private file the person handed to a job's program.
+        pub const HANDED: u64 = 512;
     }
 
     /// Status words.
@@ -1256,6 +1270,10 @@ pub mod desktop {
         pub const HOLD: u64 = 5;
         pub const HELD: u64 = 6;
         pub const HOLD_GONE: u64 = 7;
+        /// In HOLD's port word (<< 32): the question is about a private
+        /// file (its number in the address word, its name sent first),
+        /// not a place (decision 64).
+        pub const HOLD_FILE: u64 = 1;
         /// HELD answers: not answered yet, allowed for this run, not
         /// allowed.
         pub const WAITING: u64 = 0;

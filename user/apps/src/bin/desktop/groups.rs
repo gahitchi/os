@@ -1285,6 +1285,7 @@ fn what_words(w: u64) -> &'static str {
         w if w & what::CREATED != 0 => "was made",
         w if w & what::RESTORED != 0 => "was put back",
         w if w & what::KEPT != 0 => "was kept from a job",
+        w if w & what::HANDED != 0 => "was handed over (it may have been sent online)",
         w if w & what::RENAMED != 0 => "was renamed",
         _ => "was changed",
     }

@@ -456,7 +456,7 @@ certificate, the server said no, wrong size, wrong fingerprint...).
 
 `cargo xtask test --claude-code` (GitHub's test machine; job "Claude Code
 inside Alaya") boots with 8 GiB of memory, a 4 GiB disk and a 2 GiB
-stick and the boot flag `claude-code`. After the other checks, check 150
+stick and the boot flag `claude-code`. After the other checks, check 151
 asks the world for `lx::INSTALL` of Claude Code (the real internet: the
 test names server then also answers real names) and runs it with
 `--version`. Big programs need: page tables that grow (`SPACE_ASSIGN`
@@ -524,7 +524,7 @@ places): held, allowed, then held again in the next run and refused.
 
 ## Claude Code's first working session (step 5h, decision 192)
 
-On GitHub's test machine (`--claude-code`), check 151 follows check 150:
+On GitHub's test machine (`--claude-code`), check 152 follows check 151:
 init asks the world for `lx::RUN_INSTALLED` with word 1 =
 `lx::SESSION`. The world starts Claude Code in `/home` with
 `install::SESSION_ARGS` (`--debug -p "<task>" --allowedTools Bash,Read,Edit
@@ -595,14 +595,41 @@ logs the telling lines.
 
 **Where it stands (12 December 2026):** with files carrying times,
 Claude Code's whole scripted session passes on GitHub's test machine
-(check 151): it runs a shell command inside Alaya, reads the file,
+(check 152, 151 before step 5i): it runs a shell command inside Alaya, reads the file,
 edits it and commits with git, every step checked by the stand-in. Its
 shell snapshot still fails (the snapshot script needs commands `/bin`
 does not have); the session works without it. The job still allows a
 failure while the session settles.
 
+## Private files, handed over one at a time (step 5i, decision 194)
+
+On a side copy, the person's private files in Linux home are invisible
+to the Linux world's job (the store's job guard answers "not found" for
+them, and leaves them out of listings). When a program Alaya downloads
+(one with a guard) names such a file (`open`, `openat`, `stat`,
+`newfstatat`, `statx`, `access`, `faccessat`), the world asks the store
+`fs::JOB_PRIVATE` (folder and name; the Linux world only, for its own
+job) whether a private file of that name is in its folder. If so, the
+request waits and the desktop shows a question over the terminal, the
+same way as a held connection (`HOLD` with `program_rules::HOLD_FILE` in
+the port word and the file's number in the address word). **Hand over**:
+the desktop asks the store `fs::JOB_HAND` (Alaya's own programs only),
+which adds the file to the job's handed files (kept with the job's
+rules, at most 16) and records a change marked `what::HANDED` for the
+Linux world in the person's history: that program may have sent it
+online. From then on the job sees that one file; reading it marks the
+Linux world as having read a private file (decision 27). **Keep back**:
+the request is answered "no such file" and the run does not ask about
+that file again. The next run asks again. Directly (without a side
+copy) private files are not hidden yet.
+
+Check 150 runs the test publisher's program with `private` on a side
+copy: held, handed over and read, on record in the history; the next
+run held again and kept back. Claude Code itself is now check 151 and
+its working session check 152.
+
 ## Next
 
 Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
-handing it a private file (decision 64), and a session with Anthropic's
-real service by hand.
+private files hidden when it works directly too, and a session with
+Anthropic's real service by hand.

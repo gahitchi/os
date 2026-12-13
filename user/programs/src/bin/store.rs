@@ -487,7 +487,7 @@ impl Server<'_> {
             return Ok(None);
         }
         if let Some(job) = self.job_for(p, app) {
-            return self.job_guard(label, app, ch, w, &job);
+            return self.job_guard(label, app, ch, w, &job, now);
         }
         if let Some(i) = self.replay.iter().position(|r| r.0 == p && r.1 == app) {
             let files = self.replay[i].2.clone();
@@ -654,13 +654,14 @@ impl Server<'_> {
         ch: u64,
         w: &[u64; 6],
         job: &Job,
+        now: u64,
     ) -> Result<Option<Vec<u64>>, Error> {
         let s = &mut *self.store;
         let side = job.side;
         let docs = |f: u64| FileId(f).class() == Class::Documents;
         let may = |s: &mut Store<KeeperDisk>, f: u64, write: bool| -> Result<(), Error> {
             let f = FileId(f);
-            if !s.job_may(job, f, false)? || s.is_private(job.owner, f)? {
+            if !s.job_may(job, f, false)? || !s.job_sees(job, f)? {
                 return Err(Error::NotFound);
             }
             if write && !s.job_may(job, f, true)? {
@@ -693,8 +694,22 @@ impl Server<'_> {
         let out = match label {
             fs::READ => {
                 may(s, w[0], false)?;
+                // A private file handed over marks the app that reads it
+                // (decision 27), as anywhere else.
+                s.note_private_read(job.owner, app, FileId(w[0]), now)?;
                 let n = len(w[2]);
                 alloc::vec![s.read(side, app, FileId(w[0]), w[1], &mut xfer(ch)[..n])? as u64]
+            }
+            fs::JOB_PRIVATE => {
+                // Only the Linux world, which asks the person for it.
+                if app != fs::app_id(role::LINUX) {
+                    return Err(Error::BadRequest);
+                }
+                let name = Self::name(ch, w[1])?;
+                alloc::vec![
+                    s.job_private_named(job, FileId(w[0]), &name)?
+                        .map_or(0, |f| f.0)
+                ]
             }
             fs::STAT => {
                 may(s, w[0], false)?;
@@ -729,7 +744,7 @@ impl Server<'_> {
                 let mut l = s.list(side, FileId(w[0]))?;
                 let mut keep = Vec::with_capacity(l.len());
                 for (name, f) in l.drain(..) {
-                    if !s.is_private(job.owner, f)? {
+                    if s.job_sees(job, f)? {
                         keep.push((name, f));
                     }
                 }
@@ -1598,6 +1613,17 @@ impl Server<'_> {
                     put_words(buf, 8 * r + 16 * i, &[f.0, *what]);
                 }
                 alloc::vec![r as u64, c as u64]
+            }
+            fs::JOB_HAND => {
+                // The person's yes, carried by the desktop (decision 64).
+                if ![fs::DESKTOP_APP, fs::INIT_APP].contains(&app) {
+                    return Err(Error::BadRequest);
+                }
+                let j = s.job_of(p, w[0])?.ok_or(Error::NotFound)?;
+                s.job_hand(j.side, FileId(w[1]))?;
+                s.commit(now)?;
+                self.jobs = None;
+                alloc::vec![]
             }
             fs::JOB_DISCARD => {
                 let j = s.job_of(p, w[0])?.ok_or(Error::NotFound)?;
