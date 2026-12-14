@@ -329,15 +329,24 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         ),
         "ripgrep did not run"
     );
-    // The everyday commands (step 5j): one Rust program, many names.
-    assert!(
-        x.keys(
-            "cd /tmp && mkdir cu && cd cu && printf 'b\\na\\nb\\n' > f && sort f | uniq | wc -l && cp f g && mv g h && ls && head -n1 h && rm f h && cd .. && rmdir cu && ls --version{enter}",
-            || log_has(&term, "\n2\nf  h\nb\nls (uutils coreutils) 0.13.0\n"),
-            slow
+    // The everyday commands (step 5j): one Rust program, many names. In
+    // short steps, each safe to type again (a slow machine may need it).
+    for (line, says) in [
+        (
+            "mkdir -p /tmp/cu && cd /tmp/cu && printf 'b\\na\\nb\\n' > f && sort f | uniq | wc -l{enter}",
+            "\n2\n",
         ),
-        "the everyday commands did not run"
-    );
+        ("cp f g && mv g h && ls && head -n1 h{enter}", "\nf  h\nb\n"),
+        (
+            "cd /tmp && rm -r cu; ls cu; ls --version{enter}",
+            "No such file or directory\nls (uutils coreutils) 0.13.0\n",
+        ),
+    ] {
+        assert!(
+            x.keys(line, || log_has(&term, says), slow),
+            "the everyday commands did not run"
+        );
+    }
     assert!(
         x.keys("exit{enter}", || log_ends(&term, "[exit 0]\n"), slow),
         "bash did not end"
