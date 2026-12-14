@@ -37,8 +37,12 @@ enum How {
     /// A Rust program from crates.io, built by cargo with the versions
     /// of everything it uses fixed by its own `Cargo.lock` (each checked
     /// by its fingerprint there). Each (file, text, replacement) edit is
-    /// made to its source first.
-    Cargo(&'static [(&'static str, &'static str, &'static str)]),
+    /// made to its source first; then the parts (cargo "features") it is
+    /// built with, all of its own when empty.
+    Cargo(
+        &'static [(&'static str, &'static str, &'static str)],
+        &'static [&'static str],
+    ),
     /// A library for the ports after it: these C files of its folder
     /// become `lib<name>.a`, its headers go to `include/`.
     Library(&'static [&'static str], &'static [&'static str]),
@@ -46,7 +50,7 @@ enum How {
 
 /// The programs. Bump a version deliberately, with its new fingerprint;
 /// never float.
-const PORTS: [Port; 4] = [
+const PORTS: [Port; 5] = [
     Port {
         name: "bash",
         version: "5.3",
@@ -116,18 +120,35 @@ const PORTS: [Port; 4] = [
         // On musl it would bring its own memory manager (jemalloc), built
         // from C with a configure that cannot cross processors; musl's
         // own is used, as on any other system.
-        how: How::Cargo(&[
-            (
-                "Cargo.toml",
-                "all(target_env = \"musl\", target_pointer_width = \"64\")",
-                "any()",
-            ),
-            (
-                "crates/core/main.rs",
-                "all(target_env = \"musl\", target_pointer_width = \"64\")",
-                "any()",
-            ),
-        ]),
+        how: How::Cargo(
+            &[
+                (
+                    "Cargo.toml",
+                    "all(target_env = \"musl\", target_pointer_width = \"64\")",
+                    "any()",
+                ),
+                (
+                    "crates/core/main.rs",
+                    "all(target_env = \"musl\", target_pointer_width = \"64\")",
+                    "any()",
+                ),
+            ],
+            &[],
+        ),
+    },
+    // The everyday commands (ls, cp, mv, cat, sort, ...), from the uutils
+    // project: GNU's coreutils written again in Rust (MIT licence), in one
+    // program that acts as the command it is started as (step 5j,
+    // decision 195). Its first tier: the commands every system has, and
+    // a few more (env, kill, timeout, ...).
+    Port {
+        name: "coreutils",
+        version: "0.13.0",
+        file: "coreutils-0.13.0.crate",
+        sha256: "0c36f1cd46a6a46d40ccfa4fdcabd0beb3097c5abc1c4357d4bbb5a92bb6224e",
+        sources: &["https://static.crates.io/crates/coreutils/coreutils-0.13.0.crate"],
+        dir: "coreutils-0.13.0",
+        how: How::Cargo(&[], &["feat_Tier1"]),
     },
 ];
 
@@ -293,7 +314,7 @@ fn build(p: &Port, arch: Arch, musl_dir: &Path, out: &Path) -> Result<(), String
                 .args(settings)
                 .env_remove("CROSS_COMPILE"))?;
         }
-        How::Cargo(edits) => {
+        How::Cargo(edits, features) => {
             for (file, from, to) in edits {
                 let f = src.join(file);
                 let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -315,10 +336,28 @@ fn build(p: &Port, arch: Arch, musl_dir: &Path, out: &Path) -> Result<(), String
                     cmd.env_remove(k);
                 }
             }
+            cmd.args(["build", "--release", "--locked", "--quiet", "--target"])
+                .arg(&rust_target);
+            if !features.is_empty() {
+                cmd.arg("--no-default-features")
+                    .arg("--features")
+                    .arg(features.join(","));
+            }
+            // A few of the crates it uses bring small C parts (fast
+            // fingerprints): built by clang against our musl, keeping
+            // clang's own processor headers (`-nostdlibinc`).
+            let under = rust_target.replace('-', "_");
+            cmd.env(format!("CC_{under}"), "clang")
+                .env(format!("AR_{under}"), &ar)
+                .env(
+                    format!("CFLAGS_{under}"),
+                    format!(
+                        "--target={target} -nostdlibinc -isystem {}",
+                        musl_dir.join("include").display()
+                    ),
+                );
             sh(cmd
                 .current_dir(&src)
-                .args(["build", "--release", "--locked", "--quiet", "--target"])
-                .arg(&rust_target)
                 .arg("--target-dir")
                 .arg(work.join("target"))
                 // Fixed addresses, no names, Rust's own linker: a plain

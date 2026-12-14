@@ -234,6 +234,7 @@ impl World {
                 Err(x) => x,
             },
             Sys::Fsync => self.home_sync(p, a[0]),
+            Sys::Fadvise => 0,
             Sys::Pwrite => self.home_pwrite(p, a[0], a[1], a[2], a[3]),
             Sys::Fchmod => {
                 if self.ofd(p, a[0]).is_some() {

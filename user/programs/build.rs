@@ -212,7 +212,7 @@ fn builtins(arch: &str) -> Option<PathBuf> {
 /// Real Linux programs built from their source by `cargo xtask`
 /// (milestone 8b, step 3c), from `ALAYA_PORTS`. Without it, each is an
 /// empty file, which the Linux world does not offer.
-const PORTS: [&str; 3] = ["bash", "git", "rg"];
+const PORTS: [&str; 4] = ["bash", "git", "rg", "coreutils"];
 
 fn ports() {
     println!("cargo:rerun-if-env-changed=ALAYA_PORTS");
