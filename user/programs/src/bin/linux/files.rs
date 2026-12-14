@@ -38,7 +38,23 @@ pub const TESTS: [Test; 15] = tests!(
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
 /// their source at fixed versions (`xtask/src/ports.rs`).
-pub const PORTS: [Test; 3] = tests!("bash", "git", "rg");
+pub const PORTS: [Test; 4] = tests!("bash", "git", "rg", "coreutils");
+
+/// The everyday commands in `/bin` (step 5j, decision 195): each is the
+/// one `coreutils` program, which acts as the command it is started as.
+/// The same list `xtask/src/ports.rs` builds it with (its first tier).
+#[rustfmt::skip]
+pub const COMMANDS: [&str; 91] = [
+    "[", "arch", "b2sum", "base32", "base64", "basename", "basenc", "cat", "cksum", "comm", "cp",
+    "csplit", "cut", "date", "dd", "df", "dir", "dircolors", "dirname", "du", "echo", "env",
+    "expand", "expr", "factor", "false", "fmt", "fold", "head", "hostid", "hostname", "join",
+    "kill", "link", "ln", "ls", "md5sum", "mkdir", "mktemp", "more", "mv", "nice", "nl", "nohup",
+    "nproc", "numfmt", "od", "paste", "pathchk", "pr", "printenv", "printf", "ptx", "pwd",
+    "readlink", "realpath", "rm", "rmdir", "seq", "sha1sum", "sha224sum", "sha256sum",
+    "sha384sum", "sha512sum", "shred", "shuf", "sleep", "sort", "split", "sum", "sync", "tac",
+    "tail", "tee", "test", "timeout", "touch", "tr", "true", "truncate", "tsort", "tty", "uname",
+    "unexpand", "uniq", "unlink", "uptime", "vdir", "wc", "whoami", "yes",
+];
 
 /// The shared libraries in `/lib` (milestone 8b, step 2c): musl's C
 /// library, which is also the program that loads shared libraries
@@ -88,6 +104,11 @@ pub fn is_data(path: &str) -> bool {
 
 /// The program file named `name` in `/bin`.
 pub fn program(name: &str) -> Option<&'static [u8]> {
+    let name = if COMMANDS.contains(&name) {
+        "coreutils"
+    } else {
+        name
+    };
     TESTS
         .iter()
         .chain(PORTS.iter())
@@ -620,6 +641,11 @@ impl World {
                         add(t.name, 8);
                     }
                 }
+                if program("coreutils").is_some() {
+                    for c in COMMANDS {
+                        add(c, 8);
+                    }
+                }
             }
             "/lib" => {
                 for t in LIBS.iter().filter(|t| !t.image.is_empty()) {
@@ -725,7 +751,9 @@ impl World {
         if path.len() >= 4096 {
             return Err(-e::ENAMETOOLONG);
         }
-        if path.starts_with('/') || dirfd == AT_FDCWD {
+        // Linux reads a descriptor as a 32-bit number: Rust programs
+        // (through rustix) pass the current folder as 0xffffff9c.
+        if path.starts_with('/') || dirfd as u32 == AT_FDCWD as u32 {
             return Ok(self.full_path(p, &path));
         }
         let o = self.ofd(p, dirfd).ok_or(-e::EBADF)?;
@@ -1195,6 +1223,11 @@ impl World {
             0 => 0,
             1 => f.pos as i64,
             2 => end,
+            // SEEK_DATA and SEEK_HOLE: files here have no holes, so data
+            // is wherever the file is, and its end is the only hole.
+            3 | 4 if off < 0 || off >= end => return -e::ENXIO,
+            3 => 0,
+            4 => end - off,
             _ => return -e::EINVAL,
         };
         let new = base.saturating_add(off);

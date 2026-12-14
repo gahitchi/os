@@ -332,6 +332,7 @@ for each processor, into `build/ports/<arch>/` (`xtask/src/ports.rs`):
 | zlib (for git) | 1.3 | Ubuntu's archive (`zlib_1.3.dfsg.orig.tar.xz`) | its C files into `libz.a` |
 | git | 2.51.0 | Ubuntu's archive (`git_2.51.0.orig.tar.xz`) | `make git`, without network, Perl, Python, translations |
 | ripgrep | 16.0.0 | crates.io (`ripgrep-16.0.0.crate`) | `cargo build --locked`, Rust's musl, without jemalloc |
+| uutils coreutils | 0.13.0 | crates.io (`coreutils-0.13.0.crate`) | `cargo build --locked`, its first tier of commands (step 5j) |
 
 Each archive's SHA-256 is written in the file and checked before
 anything is built; a copy placed by hand in `build/downloads/` is used
@@ -349,7 +350,27 @@ and the file mask (`umask`). A process now starts with 2 MiB and grows by
 
 Check 138 opens bash in the Terminal, asks it a sum, lets it run `ask`
 with its input from `/dev/null`, lists `/bin` with `*`, runs
-`git --version`, and pipes ripgrep into ripgrep.
+`git --version`, pipes ripgrep into ripgrep, and works in a folder with
+the everyday commands (step 5j).
+
+## The everyday commands (step 5j, decision 195)
+
+`/bin` also holds the commands every Linux system has: `ls`, `cp`, `mv`,
+`rm`, `mkdir`, `cat`, `head`, `tail`, `sort`, `uniq`, `wc`, `date`, `env`,
+`sha256sum`, `timeout` and more, 91 in all (`files::COMMANDS`). They are
+one program, the uutils project's coreutils (GNU's coreutils written
+again in Rust, MIT licence), which acts as the command it is started as:
+`/bin/ls` and `/bin/cp` are the same file. It is built like ripgrep,
+with `--no-default-features --features feat_Tier1`; the few C parts of
+the libraries it uses (fast fingerprints) are built by clang against
+Alaya's musl.
+
+For them the Linux world reads a folder descriptor as a 32-bit number, as
+Linux does (Rust programs pass "the current folder", -100, that way),
+answers `lseek` with `SEEK_DATA` and `SEEK_HOLE` (no holes: the end is
+the only one), and takes `fadvise` advice. A Linux program that ends
+with an error code now leaves its last ten requests and their answers in
+the log ("cp ended with code 1; last requests: ...").
 
 ## Linux home (step 3d, decision 179)
 

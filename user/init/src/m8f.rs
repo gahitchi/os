@@ -306,7 +306,7 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
             "echo /bin/*{enter}",
             || log_has(
                 &term,
-                "/bin/ask /bin/bash /bin/bigfile /bin/crash /bin/events /bin/git"
+                "/bin/[ /bin/arch /bin/ask /bin/b2sum /bin/base32 /bin/base64 /bin/basename /bin/basenc /bin/bash /bin/bigfile"
             ),
             slow
         ),
@@ -329,12 +329,21 @@ pub(crate) fn run(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         ),
         "ripgrep did not run"
     );
+    // The everyday commands (step 5j): one Rust program, many names.
+    assert!(
+        x.keys(
+            "cd /tmp && mkdir cu && cd cu && printf 'b\\na\\nb\\n' > f && sort f | uniq | wc -l && cp f g && mv g h && ls && head -n1 h && rm f h && cd .. && rmdir cu && ls --version{enter}",
+            || log_has(&term, "\n2\nf  h\nb\nls (uutils coreutils) 0.13.0\n"),
+            slow
+        ),
+        "the everyday commands did not run"
+    );
     assert!(
         x.keys("exit{enter}", || log_ends(&term, "[exit 0]\n"), slow),
         "bash did not end"
     );
     pass(
-        "real bash 5.3, git 2.51 and ripgrep 16, built from source at fixed versions, run in the terminal: bash answers, lists a folder, redirects input and pipes programs together",
+        "real bash 5.3, git 2.51, ripgrep 16 and the everyday commands (uutils coreutils 0.13), built from source at fixed versions, run in the terminal and work together",
     );
 
     // ---- 139. Linux home (milestone 8b, step 3d).

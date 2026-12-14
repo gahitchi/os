@@ -132,6 +132,7 @@ pub mod e {
     pub const EMFILE: i64 = 24;
     pub const EEXIST: i64 = 17;
     pub const EXDEV: i64 = 18;
+    pub const ENXIO: i64 = 6;
     pub const ENOTDIR: i64 = 20;
     pub const EISDIR: i64 = 21;
     pub const ENOTTY: i64 = 25;
@@ -1312,6 +1313,21 @@ impl World {
     pub fn end_proc(&mut self, p: usize, status: u64) {
         if !self.procs[p].as_ref().is_some_and(Proc::alive) {
             return;
+        }
+        // A program that gives up with an error leaves its last requests
+        // and their answers in the log, for whoever makes it work next
+        // (decision 165): what failed is usually among them.
+        if status & 0x7f == 0 && status >> 8 != 0 {
+            let pr = self.proc(p);
+            let mut s = String::new();
+            for seen in pr.last(10) {
+                let _ = write!(s, " {:?}({:#x})={}", seen.sys, seen.args[0], seen.result);
+            }
+            say!(
+                "{} ended with code {}; last requests:{s}",
+                pr.name,
+                status >> 8
+            );
         }
         for t in self.tasks_of(p) {
             self.drop_task(t, false);

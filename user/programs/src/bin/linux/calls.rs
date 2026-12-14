@@ -44,6 +44,8 @@ pub enum Sys {
     Ftruncate,
     Truncate,
     Fsync,
+    /// Advice on how a file will be read: taken, nothing changes.
+    Fadvise,
     Pwrite,
     /// Mode, owner and time changes: accepted, nothing kept.
     Chmod,
@@ -185,6 +187,7 @@ pub fn sys_of(nr: u64) -> Sys {
         77 => Sys::Ftruncate,
         76 => Sys::Truncate,
         74 | 75 => Sys::Fsync,
+        221 => Sys::Fadvise,
         18 => Sys::Pwrite,
         90 | 92 => Sys::Chmod,
         91 | 93 => Sys::Fchmod,
@@ -333,6 +336,7 @@ pub fn sys_of(nr: u64) -> Sys {
         46 => Sys::Ftruncate,
         45 => Sys::Truncate,
         82 | 83 => Sys::Fsync,
+        223 => Sys::Fadvise,
         68 => Sys::Pwrite,
         52 | 55 => Sys::Fchmod,
         53 | 54 => Sys::Fchmodat,
