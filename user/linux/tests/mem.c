@@ -76,6 +76,24 @@ static void cage(void)
     munmap(c, end - start);
 }
 
+/* Is the lowest memory free? Claude Code's engine asks so before it runs
+   its compiled code (step 5k): every answer is ENOMEM. And which pages
+   of fresh memory have been touched. */
+static void lowest(void)
+{
+    unsigned char v[4] = {9, 9, 9, 9};
+    int a = madvise(0, 65536, MADV_DONTNEED) == -1 && errno == ENOMEM;
+    int b = msync(0, 65536, MS_ASYNC) == -1 && errno == ENOMEM;
+    int c = mincore(0, 65536, v) == -1 && errno == ENOMEM;
+    printf("lowest pages: madvise %s, msync %s, mincore %s\n", a ? "ENOMEM" : "no", b ? "ENOMEM" : "no",
+           c ? "ENOMEM" : "no");
+    char *m = mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    m[4096] = 1;
+    int r = mincore(m, 3 * 4096, v);
+    printf("touched pages: %d %d %d (%s)\n", v[0], v[1], v[2], r == 0 ? "ok" : "failed");
+    munmap(m, 3 * 4096);
+}
+
 int main(void)
 {
     /* Reserve 8 GiB, untouchable, then open three small parts. */
@@ -133,5 +151,6 @@ int main(void)
     munmap(b, 1 * GiB);
     printf("touching unmapped memory: %s\n", touch_in_child(b));
     cage();
+    lowest();
     return 0;
 }

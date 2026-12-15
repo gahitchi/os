@@ -186,6 +186,8 @@ impl World {
             }
             Sys::Mprotect => self.mprotect(p, a[0], a[1], a[2]),
             Sys::Madvise => self.madvise(p, a[0], a[1], a[2]),
+            Sys::Msync => self.msync(p, a[0], a[1]),
+            Sys::Mincore => self.mincore(p, a[0], a[1], a[2]),
             // Milestone 8b, step 3c (what bash and git ask).
             Sys::Stat | Sys::Lstat => self.stat_path(p, (-100i64) as u64, a[0], a[1], 0),
             Sys::Getdents64 => self.getdents(p, a[0], a[1], a[2]),
@@ -629,6 +631,60 @@ impl World {
         0
     }
 
+    /// True if some page of `start..end` of process `p` is not mapped
+    /// (neither given nor lazy memory). Linux answers ENOMEM then to
+    /// `madvise`, `msync` and `mincore`; Claude Code's engine asks so
+    /// whether the lowest pages are free (step 5k).
+    fn unmapped_in(&self, p: usize, start: u64, end: u64) -> bool {
+        let mut at = start & !(PAGE - 1);
+        while at < end {
+            if let Some((_, &(e, _))) = self.proc(p).lazy.range(..=at).next_back()
+                && e > at
+            {
+                at = e;
+            } else if self.proc(p).pages.contains_key(&at) {
+                at += PAGE;
+            } else {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// msync: memory is never written back to files here, so only the
+    /// checks remain.
+    fn msync(&mut self, p: usize, addr: u64, len: u64) -> i64 {
+        if !addr.is_multiple_of(PAGE) {
+            return -e::EINVAL;
+        }
+        if self.unmapped_in(p, addr, addr.saturating_add(len).min(LIMIT + PAGE)) {
+            return -e::ENOMEM;
+        }
+        0
+    }
+
+    /// mincore: one byte per page, 1 for a page given, 0 for lazy
+    /// memory not touched yet.
+    fn mincore(&mut self, p: usize, addr: u64, len: u64, vec: u64) -> i64 {
+        if !addr.is_multiple_of(PAGE) {
+            return -e::EINVAL;
+        }
+        let end = addr.saturating_add(len).min(LIMIT + PAGE);
+        if self.unmapped_in(p, addr, end) {
+            return -e::ENOMEM;
+        }
+        let n = (end - addr).div_ceil(PAGE).min(1 << 20);
+        let have: Vec<u8> = (0..n)
+            .map(|k| u8::from(self.proc(p).pages.contains_key(&(addr + k * PAGE))))
+            .collect();
+        self.touch_range(p, vec, n);
+        if self.put(p, vec, &have) {
+            0
+        } else {
+            -e::EFAULT
+        }
+    }
+
     /// madvise: MADV_DONTNEED gives back what the pages held: they read
     /// as zeros next time, as on Linux for private memory. MADV_FREE
     /// keeps them as they are (step 5h): Linux frees such pages only
@@ -654,6 +710,10 @@ impl World {
                 }
             }
         }
+        let end = addr.saturating_add(len).min(LIMIT + PAGE);
+        if self.unmapped_in(p, addr, end) {
+            return -e::ENOMEM;
+        }
         0
     }
 
@@ -661,6 +721,14 @@ impl World {
     /// process `p` in request `sys` (what its pointers point at).
     fn touch_args(&mut self, p: usize, sys: Sys, a: [u64; 6]) {
         if self.proc(p).lazy.is_empty() {
+            return;
+        }
+        // Requests about memory itself name addresses, not things to
+        // read: touching them would change what `mincore` sees.
+        if matches!(
+            sys,
+            Sys::Mmap | Sys::Munmap | Sys::Mprotect | Sys::Madvise | Sys::Msync | Sys::Mincore
+        ) {
             return;
         }
         for &x in &a {
