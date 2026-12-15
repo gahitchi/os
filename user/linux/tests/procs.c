@@ -29,6 +29,79 @@ static long slurp(int fd, char *buf, long max)
     return got;
 }
 
+/* 3b. A long command for a new program, as a shell gets a whole script
+   with `bash -c` (milestone 8b, step 5k): one argument of 100 000 bytes
+   and 300 environment entries, all in fresh memory. One argument over
+   128 KiB is too big for Linux: E2BIG, and the program goes on. */
+static void long_command(char *buf, long size)
+{
+    long big = 512 * 1024;
+    char *m = (char *)sys6(NR_mmap, 0, big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if ((long)m < 0 && (long)m > -4096) {
+        rt_puts("exec long: no memory\n");
+        return;
+    }
+    char **ev = (char **)m;
+    char *text = m + 302 * 8;
+    for (int i = 0; i < 300; i++) {
+        ev[i] = text;
+        text[0] = 'V';
+        text[1] = (char)('0' + i / 100);
+        text[2] = (char)('0' + i / 10 % 10);
+        text[3] = (char)('0' + i % 10);
+        rt_cat(text + 4, "=", "yes");
+        text += 9;
+    }
+    ev[300] = "LANG=C.UTF-8";
+    ev[301] = 0;
+    char *arg = text;
+    for (long i = 0; i < 200000; i++)
+        arg[i] = 'x';
+    arg[100000] = 0;
+
+    int fds[2];
+    int st = -1;
+    sys2(NR_pipe2, (long)fds, 0);
+    long pid = rt_fork();
+    if (pid == 0) {
+        rt_dup2(fds[1], 1);
+        sys1(NR_close, fds[0]);
+        sys1(NR_close, fds[1]);
+        char *av[] = {"hello", "long", arg, 0};
+        sys3(NR_execve, (long)"./hello", (long)av, (long)ev);
+        rt_exit(127);
+    }
+    sys1(NR_close, fds[1]);
+    long n = slurp(fds[0], buf, size - 1);
+    buf[n] = 0;
+    sys1(NR_close, fds[0]);
+    rt_wait(pid, &st);
+    rt_puts("exec long: ended with ");
+    rt_putn((st >> 8) & 0xff);
+    rt_puts("\n");
+    /* Its lines about arguments and environment. */
+    char *line = buf;
+    for (long i = 0; i < n; i++) {
+        if (buf[i] != '\n')
+            continue;
+        buf[i] = 0;
+        if (rt_starts(line, "arguments: ") || rt_starts(line, "environment: ")) {
+            rt_puts("exec long: ");
+            rt_puts(line);
+            rt_puts("\n");
+        }
+        line = buf + i + 1;
+    }
+
+    arg[100000] = 'x';
+    arg[199999] = 0;
+    char *av[] = {"hello", "long", arg, 0};
+    long r = sys3(NR_execve, (long)"./hello", (long)av, (long)ev);
+    rt_puts(r == -E2BIG ? "exec long: 200 000 bytes is too big: E2BIG\n"
+                        : "exec long: 200 000 bytes: something else\n");
+    sys2(NR_munmap, (long)m, big);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -102,6 +175,7 @@ int main(int argc, char **argv)
     rt_puts("exec: then: ");
     rt_puts(second);
     rt_puts("\n");
+    long_command(buf, sizeof buf);
 
     /* 4. A child reads a file and passes what it read on. */
     sys2(NR_pipe2, (long)fds, 0);

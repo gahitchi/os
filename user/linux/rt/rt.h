@@ -98,6 +98,7 @@ struct utsname {
 #define WNOHANG 1
 #define ECHILD 10
 #define ENOENT 2
+#define E2BIG 7
 #define EINTR 4
 #define EPIPE 32
 #define FUTEX_WAIT_PRIVATE 128

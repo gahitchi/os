@@ -35,7 +35,15 @@ int main(int argc, char **argv)
     rt_putn(argc);
     for (int i = 1; i < argc; i++) {
         rt_puts(" ");
-        rt_puts(argv[i]);
+        /* A very long one (a whole script) is named by its size. */
+        long len = (long)rt_strlen(argv[i]);
+        if (len > 64) {
+            rt_puts("<");
+            rt_putn(len);
+            rt_puts(" bytes>");
+        } else {
+            rt_puts(argv[i]);
+        }
     }
     rt_puts("\n");
     char **env = argv + argc + 1;
@@ -44,6 +52,14 @@ int main(int argc, char **argv)
         if (rt_streq(*env, "LANG=C.UTF-8"))
             lang = 1;
     rt_puts(lang ? "environment: LANG is C.UTF-8\n" : "environment: no LANG\n");
+    if (argc > 1 && rt_streq(argv[1], "long")) {
+        long n = 0;
+        for (char **e = argv + argc + 1; *e; e++)
+            n++;
+        rt_puts("environment: ");
+        rt_putn(n);
+        rt_puts(" entries\n");
+    }
 
     struct utsname u;
     if (sys1(NR_uname, (long)&u) == 0)

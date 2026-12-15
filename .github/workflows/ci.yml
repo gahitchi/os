@@ -277,7 +277,6 @@ jobs:
         run: rustup toolchain install && rustup show
 
       - name: Download and start Claude Code, KVM, 2 cores, 8 GiB
-        continue-on-error: true
         run: cargo xtask test --accel kvm --cpus 2 --claude-code
 
   tla:

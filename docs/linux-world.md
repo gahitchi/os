@@ -27,7 +27,10 @@ is not on Linux.
 - **Start**: the world loads the static ELF file, sets up the stack as Linux
   does (argument count, arguments, environment, and the auxiliary vector with
   the program headers, page size, entry point, user and 16 random bytes),
-  switches the thread to Linux and starts it.
+  switches the thread to Linux and starts it. As on Linux, one argument or
+  environment entry may be up to 128 KiB (a whole script for `bash -c`) and
+  all of them together up to 2 MiB; more is `E2BIG`. The stack grows as the
+  program touches it, a page at a time, up to 8 MiB (step 5k).
 
 ## What it answers today
 
@@ -155,7 +158,9 @@ The test programs:
 - `crash`: prints, asks for memory, then touches memory it never asked for.
 - `procs`: `fork` and `wait4` with exit codes, a pipe from a child, a
   child that runs `./hello` with its output through a pipe (`dup3`,
-  `execve`), a child that reads a file and passes it on, `/proc/self/stat`
+  `execve`), a child that runs it with a 100 000-byte argument and 301
+  environment entries, one argument too big (`E2BIG`), a child
+  that reads a file and passes it on, `/proc/self/stat`
   and `/proc/self/exe`, a missing program, no children left, and a helper
   left behind (it closes its output, so on Linux it does not hold up the
   check).

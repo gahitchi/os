@@ -9,7 +9,7 @@ use alaya_sys::abi::{linux, map};
 use crate::calls::{MACHINE, Sys, clone_args, sys_of};
 use crate::signals;
 use crate::{
-    Ans, Block, LIMIT, MMAP_BASE, PAGE, PROCS, STACK_PAGES, STACK_TOP, Task, World, e, exited,
+    Ans, Block, LIMIT, MMAP_BASE, PAGE, PROCS, STACK_MAX, STACK_TOP, Task, World, e, exited,
 };
 
 const CLONE_VM: u64 = 0x100;
@@ -457,7 +457,7 @@ impl World {
             pr.mmap_next += len + PAGE;
             b
         };
-        if base + len > STACK_TOP - STACK_PAGES * PAGE {
+        if base + len > STACK_TOP - STACK_MAX {
             return -e::ENOMEM;
         }
         let f = page_flags(prot);
@@ -873,6 +873,7 @@ impl World {
     /// execve: the process runs another program in place of its own.
     fn execve(&mut self, t: usize, path: u64, argv: u64, envp: u64) -> Ans {
         let p = self.task(t).proc;
+        self.touch_range(p, path, 2 * PAGE - (path & (PAGE - 1)));
         let Some(path) = self.cstr(p, path) else {
             return Ans::Now(-e::EFAULT);
         };
@@ -929,8 +930,14 @@ impl World {
                 }
             }
         }
-        let (Some(args), Some(env)) = (self.cstrs(p, argv), self.cstrs(p, envp)) else {
-            return Ans::Now(-e::EFAULT);
+        let mut total = 0;
+        let args = match self.texts(p, argv, &mut total) {
+            Ok(v) => v,
+            Err(x) => return Ans::Now(x),
+        };
+        let env = match self.texts(p, envp, &mut total) {
+            Ok(v) => v,
+            Err(x) => return Ans::Now(x),
         };
         // From here on the old program is gone: its other threads, its
         // memory, its handlers.
