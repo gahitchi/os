@@ -27,7 +27,10 @@ is not on Linux.
 - **Start**: the world loads the static ELF file, sets up the stack as Linux
   does (argument count, arguments, environment, and the auxiliary vector with
   the program headers, page size, entry point, user and 16 random bytes),
-  switches the thread to Linux and starts it.
+  switches the thread to Linux and starts it. As on Linux, one argument or
+  environment entry may be up to 128 KiB (a whole script for `bash -c`) and
+  all of them together up to 2 MiB; more is `E2BIG`. The stack grows as the
+  program touches it, a page at a time, up to 8 MiB (step 5k).
 
 ## What it answers today
 
@@ -155,7 +158,9 @@ The test programs:
 - `crash`: prints, asks for memory, then touches memory it never asked for.
 - `procs`: `fork` and `wait4` with exit codes, a pipe from a child, a
   child that runs `./hello` with its output through a pipe (`dup3`,
-  `execve`), a child that reads a file and passes it on, `/proc/self/stat`
+  `execve`), a child that runs it with a 100 000-byte argument and 301
+  environment entries, one argument too big (`E2BIG`), a child
+  that reads a file and passes it on, `/proc/self/stat`
   and `/proc/self/exe`, a missing program, no children left, and a helper
   left behind (it closes its output, so on Linux it does not hold up the
   check).
@@ -421,6 +426,18 @@ stack a signal frame goes on. `PROT_NONE` pages really are untouchable
 process has 64 page tables (a 256 KiB pool). The test program `mem`
 (check 144, two-world) reserves 8 GiB, opens parts, reads into untouched
 memory and checks that untouchable and unmapped memory fault.
+
+Addresses (step 5k): each process keeps the ranges its `mmap` requests
+hold (`Proc::areas`, plus where a movable program and the library loader
+sit). `munmap` frees them, so they are used again; a search starts where
+the last one ended, then from the start. A free address the program
+names is given, as on Linux, and `MAP_FIXED_NOREPLACE` on a taken one is
+`EEXIST`. `madvise`, `msync` and `mincore` on pages not mapped answer
+`ENOMEM` as on Linux (`mincore` says which pages were touched). `EEXIST`. Claude Code 2.1.345's engine reserves its 32 GiB heap "cage"
+that way: it tries addresses of its own choosing, gives back each one
+that landed elsewhere, then reserves 32 GiB more than it needs and keeps
+a piece on a 32 GiB boundary. Before, addresses were never reused and
+the 512 GiB ran out. `mem` repeats this.
 
 ## Event tools (step 5b, decision 186)
 

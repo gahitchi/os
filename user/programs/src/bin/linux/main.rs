@@ -75,6 +75,8 @@ const LIMIT: u64 = 0x80_0000_0000;
 const WINDOW: u64 = 0x3000_0000_0000;
 const STACK_TOP: u64 = 0x7f_ff00_0000;
 const STACK_PAGES: u64 = 32;
+/// How far a stack may grow (as on Linux, 8 MiB).
+const STACK_MAX: u64 = 8 << 20;
 /// Where a movable Linux program is placed (2 MiB aligned, as programs
 /// built for 64 KiB pages need too).
 const PROGRAM_BASE: u64 = 0x55_5540_0000;
@@ -117,6 +119,7 @@ const TABLE_POOL_BITS: u8 = 20;
 pub mod e {
     pub const EPERM: i64 = 1;
     pub const ENOENT: i64 = 2;
+    pub const E2BIG: i64 = 7;
     pub const ESRCH: i64 = 3;
     pub const EINTR: i64 = 4;
     pub const EIO: i64 = 5;
@@ -234,7 +237,12 @@ pub struct Proc {
     backed: BTreeMap<u64, (u64, u64, u64)>,
     brk_start: u64,
     brk: u64,
+    /// Where the next search for free addresses starts (`mmap`).
     mmap_next: u64,
+    /// Addresses its `mmap` requests hold: start → end (step 5k). Freed
+    /// by `munmap`, used again, and a free address a program names is
+    /// given, as on Linux.
+    areas: BTreeMap<u64, u64>,
     fds: Vec<Option<Fd>>,
     cwd: String,
     /// Its file mode mask (umask).
@@ -810,20 +818,49 @@ impl World {
         String::from_utf8(s).ok()
     }
 
-    /// A list of texts (argv, envp): pointers ending with a null.
-    fn cstrs(&self, p: usize, addr: u64) -> Option<Vec<String>> {
+    /// A list of texts for a new program (execve's argv and envp):
+    /// pointers ending with a null. As on Linux, one text may be up to
+    /// 128 KiB (a whole script for `bash -c`) and all of them together
+    /// up to 2 MiB; more is E2BIG. Lazy pages they sit on are given
+    /// first, also in a copied process (step 5k).
+    fn texts(&mut self, p: usize, addr: u64, total: &mut usize) -> Result<Vec<String>, i64> {
+        const ONE: usize = 128 << 10;
+        const ALL: usize = 2 << 20;
         let mut v = Vec::new();
         if addr == 0 {
-            return Some(v);
+            return Ok(v);
         }
-        for k in 0..256 {
-            let ptr = self.get_u64(p, addr + 8 * k)?;
+        for k in 0..(ALL as u64 / 8) {
+            let at = addr + 8 * k;
+            self.touch(p, at);
+            let ptr = self.get_u64(p, at).ok_or(-e::EFAULT)?;
             if ptr == 0 {
-                return Some(v);
+                return Ok(v);
             }
-            v.push(self.cstr(p, ptr)?);
+            let mut s = Vec::new();
+            let mut a = ptr;
+            loop {
+                if a == ptr || a.is_multiple_of(PAGE) {
+                    self.touch(p, a);
+                }
+                let b = self.bytes(p, a, 1).ok_or(-e::EFAULT)?[0];
+                if b == 0 {
+                    break;
+                }
+                s.push(b);
+                if s.len() >= ONE {
+                    return Err(-e::E2BIG);
+                }
+                a += 1;
+            }
+            // Each text costs its bytes, its end and its pointer.
+            *total += s.len() + 1 + 8;
+            if *total > ALL {
+                return Err(-e::E2BIG);
+            }
+            v.push(String::from_utf8_lossy(&s).into_owned());
         }
-        None
+        Err(-e::E2BIG)
     }
 
     /// Fresh memory for process `p`: its own piece, an address space and
@@ -1028,13 +1065,14 @@ impl World {
         let (_, phent, phnum) = elf.headers();
         let mut start = elf.entry + bias;
         let mut loader = 0;
+        let mut loader_top = 0;
         if let Some(path) = elf.interpreter() {
             let ld = files::library(path).ok_or(Error::InvalidArgument)?;
             let le = Elf::parse_movable(ld).ok_or(Error::InvalidArgument)?;
             if !le.movable || le.interpreter().is_some() {
                 return Err(Error::InvalidArgument);
             }
-            self.place(p, &le, LOADER_BASE, None)?;
+            loader_top = self.place(p, &le, LOADER_BASE, None)?.0;
             loader = LOADER_BASE;
             start = le.entry + LOADER_BASE;
         }
@@ -1044,19 +1082,48 @@ impl World {
             pr.brk_start = brk;
             pr.brk = brk;
             pr.mmap_next = MMAP_BASE;
+            pr.areas.clear();
+            // Where the program and its loader sit is not free for `mmap`.
+            if elf.movable {
+                pr.areas.insert(bias, brk);
+            }
+            if loader != 0 {
+                pr.areas
+                    .insert(LOADER_BASE, loader_top.next_multiple_of(PAGE));
+            }
         }
 
         // Its stack: strings at the top, then the vectors Linux programs
         // expect (argument count, arguments, environment, auxiliary).
-        for k in 0..STACK_PAGES {
+        // Pages for all of that and 64 KiB more are given at once; below
+        // them the stack grows as on Linux, up to 8 MiB, a page when
+        // first touched (step 5k: a long script for `bash -c` and deep
+        // shell functions need more than the old fixed 128 KiB).
+        let strings: u64 = argv
+            .iter()
+            .chain(env)
+            .map(|s| s.len() as u64 + 1)
+            .sum::<u64>()
+            + MACHINE.len() as u64
+            + 1;
+        let vectors = 8 * (argv.len() + env.len() + 40) as u64 + 64;
+        let given = (strings + vectors).div_ceil(PAGE) + STACK_PAGES / 2;
+        if given * PAGE > STACK_MAX / 2 {
+            return Err(Error::NoMemory);
+        }
+        for k in 0..given {
             self.map_page(p, STACK_TOP - (k + 1) * PAGE, map::WRITE)?;
         }
+        self.set_lazy(
+            p,
+            STACK_TOP - STACK_MAX,
+            STACK_TOP - given * PAGE,
+            |_| None,
+            Some(map::WRITE),
+        );
         let mut sp = STACK_TOP;
         let mut push_str = |w: &World, s: &str| -> Result<u64, Error> {
             sp -= s.len() as u64 + 1;
-            if sp < STACK_TOP - STACK_PAGES * PAGE / 2 {
-                return Err(Error::NoMemory);
-            }
             w.put(p, sp, s.as_bytes());
             w.put(p, sp + s.len() as u64, &[0]);
             Ok(sp)
@@ -1156,6 +1223,7 @@ impl World {
             brk_start: 0,
             brk: 0,
             mmap_next: MMAP_BASE,
+            areas: BTreeMap::new(),
             fds: Vec::new(),
             cwd: String::from("/bin"),
             umask: 0o022,

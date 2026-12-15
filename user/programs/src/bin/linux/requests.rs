@@ -9,7 +9,7 @@ use alaya_sys::abi::{linux, map};
 use crate::calls::{MACHINE, Sys, clone_args, sys_of};
 use crate::signals;
 use crate::{
-    Ans, Block, LIMIT, MMAP_BASE, PAGE, PROCS, STACK_PAGES, STACK_TOP, Task, World, e, exited,
+    Ans, Block, LIMIT, MMAP_BASE, PAGE, PROCS, STACK_MAX, STACK_TOP, Task, World, e, exited,
 };
 
 const CLONE_VM: u64 = 0x100;
@@ -180,11 +180,14 @@ impl World {
                         self.unmap_page(p, page);
                     }
                     self.set_lazy(p, a[0], end, |_| None, None);
+                    self.area_remove(p, a[0], end);
                     0
                 }
             }
             Sys::Mprotect => self.mprotect(p, a[0], a[1], a[2]),
             Sys::Madvise => self.madvise(p, a[0], a[1], a[2]),
+            Sys::Msync => self.msync(p, a[0], a[1]),
+            Sys::Mincore => self.mincore(p, a[0], a[1], a[2]),
             // Milestone 8b, step 3c (what bash and git ask).
             Sys::Stat | Sys::Lstat => self.stat_path(p, (-100i64) as u64, a[0], a[1], 0),
             Sys::Getdents64 => self.getdents(p, a[0], a[1], a[2]),
@@ -433,6 +436,7 @@ impl World {
     fn mmap(&mut self, p: usize, a: [u64; 6]) -> i64 {
         const MAP_FIXED: u64 = 0x10;
         const MAP_ANONYMOUS: u64 = 0x20;
+        const MAP_FIXED_NOREPLACE: u64 = 0x10_0000;
         let (hint, len, prot, flags, fd, off) = (a[0], a[1], a[2], a[3], a[4], a[5]);
         if len == 0 || len > LIMIT || !off.is_multiple_of(PAGE) {
             return -e::EINVAL;
@@ -446,20 +450,35 @@ impl World {
             None
         };
         let len = len.next_multiple_of(PAGE);
-        let base = if flags & MAP_FIXED != 0 {
+        let top = STACK_TOP - STACK_MAX;
+        let base = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
             if !hint.is_multiple_of(PAGE) {
                 return -e::EINVAL;
             }
+            if flags & MAP_FIXED == 0 && !self.area_free(p, hint, hint.saturating_add(len)) {
+                return -e::EEXIST;
+            }
+            hint
+        } else if hint.is_multiple_of(PAGE)
+            && hint >= MMAP_BASE
+            && hint.saturating_add(len) <= top
+            && self.area_free(p, hint, hint + len)
+        {
+            // A free address the program names is its own, as on Linux
+            // (a JavaScript engine places its heap at an address of its
+            // choosing, step 5k).
             hint
         } else {
-            let pr = self.proc_mut(p);
-            let b = pr.mmap_next;
-            pr.mmap_next += len + PAGE;
-            b
+            match self.area_find(p, len, top) {
+                Some(b) => b,
+                None => return -e::ENOMEM,
+            }
         };
-        if base + len > STACK_TOP - STACK_PAGES * PAGE {
+        if base + len > top {
             return -e::ENOMEM;
         }
+        self.area_remove(p, base, base + len);
+        self.proc_mut(p).areas.insert(base, base + len);
         let f = page_flags(prot);
         if file.is_none() {
             // Fresh memory gets its pages when first touched (milestone
@@ -530,6 +549,62 @@ impl World {
         base as i64
     }
 
+    /// True if no `mmap` area of process `p` overlaps `start..end`.
+    fn area_free(&self, p: usize, start: u64, end: u64) -> bool {
+        self.proc(p)
+            .areas
+            .range(..end)
+            .next_back()
+            .is_none_or(|(_, &e)| e <= start)
+    }
+
+    /// Free addresses for `len` bytes below `top`: searched from where
+    /// the last search ended, then from the start again, so addresses a
+    /// program gave back are used again (step 5k: a JavaScript engine
+    /// that reserves 32 GiB a few times and gives most of it back ran
+    /// out of the 512 GiB before).
+    fn area_find(&mut self, p: usize, len: u64, top: u64) -> Option<u64> {
+        let from = self.proc(p).mmap_next.clamp(MMAP_BASE, top);
+        let found = [from, MMAP_BASE].into_iter().find_map(|start| {
+            let areas = &self.proc(p).areas;
+            let mut at = start;
+            // An area that reaches over `start` pushes it on.
+            if let Some((_, &e)) = areas.range(..=start).next_back() {
+                at = at.max(e);
+            }
+            for (&s, &e) in areas.range(start..) {
+                if s >= at + len {
+                    break;
+                }
+                at = at.max(e);
+            }
+            (at + len <= top).then_some(at)
+        })?;
+        // A page left free after it, as before: an overrun meets a fault.
+        self.proc_mut(p).mmap_next = found + len + PAGE;
+        Some(found)
+    }
+
+    /// `start..end` of process `p` is no longer held by `mmap`.
+    pub fn area_remove(&mut self, p: usize, start: u64, end: u64) {
+        let areas = &mut self.proc_mut(p).areas;
+        let hit: Vec<(u64, u64)> = areas
+            .range(..end)
+            .rev()
+            .take_while(|(_, e)| **e > start)
+            .map(|(&s, &e)| (s, e))
+            .collect();
+        for (s, e) in hit {
+            areas.remove(&s);
+            if s < start {
+                areas.insert(s, start);
+            }
+            if e > end {
+                areas.insert(end, e);
+            }
+        }
+    }
+
     /// mprotect: what a program may do with its pages. A C library asks
     /// for a thread's stack as untouchable memory, then opens all of it
     /// but the guard page at the bottom; a JavaScript engine reserves
@@ -554,6 +629,60 @@ impl World {
         }
         self.set_lazy(p, addr, end, |_| Some(f), None);
         0
+    }
+
+    /// True if some page of `start..end` of process `p` is not mapped
+    /// (neither given nor lazy memory). Linux answers ENOMEM then to
+    /// `madvise`, `msync` and `mincore`; Claude Code's engine asks so
+    /// whether the lowest pages are free (step 5k).
+    fn unmapped_in(&self, p: usize, start: u64, end: u64) -> bool {
+        let mut at = start & !(PAGE - 1);
+        while at < end {
+            if let Some((_, &(e, _))) = self.proc(p).lazy.range(..=at).next_back()
+                && e > at
+            {
+                at = e;
+            } else if self.proc(p).pages.contains_key(&at) {
+                at += PAGE;
+            } else {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// msync: memory is never written back to files here, so only the
+    /// checks remain.
+    fn msync(&mut self, p: usize, addr: u64, len: u64) -> i64 {
+        if !addr.is_multiple_of(PAGE) {
+            return -e::EINVAL;
+        }
+        if self.unmapped_in(p, addr, addr.saturating_add(len).min(LIMIT + PAGE)) {
+            return -e::ENOMEM;
+        }
+        0
+    }
+
+    /// mincore: one byte per page, 1 for a page given, 0 for lazy
+    /// memory not touched yet.
+    fn mincore(&mut self, p: usize, addr: u64, len: u64, vec: u64) -> i64 {
+        if !addr.is_multiple_of(PAGE) {
+            return -e::EINVAL;
+        }
+        let end = addr.saturating_add(len).min(LIMIT + PAGE);
+        if self.unmapped_in(p, addr, end) {
+            return -e::ENOMEM;
+        }
+        let n = (end - addr).div_ceil(PAGE).min(1 << 20);
+        let have: Vec<u8> = (0..n)
+            .map(|k| u8::from(self.proc(p).pages.contains_key(&(addr + k * PAGE))))
+            .collect();
+        self.touch_range(p, vec, n);
+        if self.put(p, vec, &have) {
+            0
+        } else {
+            -e::EFAULT
+        }
     }
 
     /// madvise: MADV_DONTNEED gives back what the pages held: they read
@@ -581,6 +710,10 @@ impl World {
                 }
             }
         }
+        let end = addr.saturating_add(len).min(LIMIT + PAGE);
+        if self.unmapped_in(p, addr, end) {
+            return -e::ENOMEM;
+        }
         0
     }
 
@@ -588,6 +721,14 @@ impl World {
     /// process `p` in request `sys` (what its pointers point at).
     fn touch_args(&mut self, p: usize, sys: Sys, a: [u64; 6]) {
         if self.proc(p).lazy.is_empty() {
+            return;
+        }
+        // Requests about memory itself name addresses, not things to
+        // read: touching them would change what `mincore` sees.
+        if matches!(
+            sys,
+            Sys::Mmap | Sys::Munmap | Sys::Mprotect | Sys::Madvise | Sys::Msync | Sys::Mincore
+        ) {
             return;
         }
         for &x in &a {
@@ -720,6 +861,7 @@ impl World {
             child.brk_start = pr.brk_start;
             child.brk = pr.brk;
             child.mmap_next = pr.mmap_next;
+            child.areas = pr.areas.clone();
             child.lazy = pr.lazy.clone();
             child.backed = pr.backed.clone();
             child.umask = pr.umask;
@@ -873,6 +1015,7 @@ impl World {
     /// execve: the process runs another program in place of its own.
     fn execve(&mut self, t: usize, path: u64, argv: u64, envp: u64) -> Ans {
         let p = self.task(t).proc;
+        self.touch_range(p, path, 2 * PAGE - (path & (PAGE - 1)));
         let Some(path) = self.cstr(p, path) else {
             return Ans::Now(-e::EFAULT);
         };
@@ -929,8 +1072,14 @@ impl World {
                 }
             }
         }
-        let (Some(args), Some(env)) = (self.cstrs(p, argv), self.cstrs(p, envp)) else {
-            return Ans::Now(-e::EFAULT);
+        let mut total = 0;
+        let args = match self.texts(p, argv, &mut total) {
+            Ok(v) => v,
+            Err(x) => return Ans::Now(x),
+        };
+        let env = match self.texts(p, envp, &mut total) {
+            Ok(v) => v,
+            Err(x) => return Ans::Now(x),
         };
         // From here on the old program is gone: its other threads, its
         // memory, its handlers.

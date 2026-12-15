@@ -7,6 +7,7 @@
  * back reads as zeros, and that unmapped memory is gone. Linked with
  * musl; it must print the same on Linux and in Alaya.
  */
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +30,68 @@ static const char *touch_in_child(volatile char *p)
     if (WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV)
         return "stopped (segmentation fault)";
     return WIFEXITED(st) ? "allowed" : "something else";
+}
+
+/* A heap "cage" as Claude Code's engine makes one (step 5k): it tries
+   addresses of its own choosing for 32 GiB, gives each back when it
+   lands elsewhere, then reserves 32 GiB more than it needs and gives
+   back all but a piece that starts on a 32 GiB boundary. */
+static void cage(void)
+{
+    const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+    int given = 0;
+    for (int i = 0; i < 20; i++) {
+        char *want = (char *)((unsigned long)(3 + i) * 32 * GiB);
+        char *got = mmap(want, 32 * GiB, PROT_NONE, flags, -1, 0);
+        if (got == MAP_FAILED) {
+            printf("cage: try %d failed\n", i);
+            return;
+        }
+        given += got == want;
+        munmap(got, 32 * GiB);
+    }
+    printf("cage: 20 tries of 32 GiB, given back each time; a free address named is given: %s\n",
+           given > 0 ? "yes" : "no");
+    char *big = mmap(0, 32 * GiB + 16 * 1024 * 1024 + 32 * GiB, PROT_NONE, flags, -1, 0);
+    if (big == MAP_FAILED) {
+        printf("cage: 64 GiB failed\n");
+        return;
+    }
+    unsigned long start = ((unsigned long)big + 32 * GiB - 1) & ~(32 * GiB - 1);
+    unsigned long end = start + 32 * GiB + 16 * 1024 * 1024;
+    unsigned long top = (unsigned long)big + 64 * GiB + 16 * 1024 * 1024;
+    if (start > (unsigned long)big)
+        munmap(big, start - (unsigned long)big);
+    if (top > end)
+        munmap((char *)end, top - end);
+    char *c = (char *)start;
+    int ok = mprotect(c + 31 * GiB, 65536, PROT_READ | PROT_WRITE) == 0;
+    if (ok)
+        memset(c + 31 * GiB, 7, 65536);
+    printf("cage: a piece on a 32 GiB boundary, opened and written: %s\n",
+           ok && c[31 * GiB + 65535] == 7 ? "yes" : "no");
+    void *again = mmap(c, 4096, PROT_READ, flags | MAP_FIXED_NOREPLACE, -1, 0);
+    printf("cage: asking for a taken place without replacing: %s\n",
+           again == MAP_FAILED && errno == EEXIST ? "EEXIST" : "something else");
+    munmap(c, end - start);
+}
+
+/* Is the lowest memory free? Claude Code's engine asks so before it runs
+   its compiled code (step 5k): every answer is ENOMEM. And which pages
+   of fresh memory have been touched. */
+static void lowest(void)
+{
+    unsigned char v[4] = {9, 9, 9, 9};
+    int a = madvise(0, 65536, MADV_DONTNEED) == -1 && errno == ENOMEM;
+    int b = msync(0, 65536, MS_ASYNC) == -1 && errno == ENOMEM;
+    int c = mincore(0, 65536, v) == -1 && errno == ENOMEM;
+    printf("lowest pages: madvise %s, msync %s, mincore %s\n", a ? "ENOMEM" : "no", b ? "ENOMEM" : "no",
+           c ? "ENOMEM" : "no");
+    char *m = mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    m[4096] = 1;
+    int r = mincore(m, 3 * 4096, v);
+    printf("touched pages: %d %d %d (%s)\n", v[0], v[1], v[2], r == 0 ? "ok" : "failed");
+    munmap(m, 3 * 4096);
 }
 
 int main(void)
@@ -87,5 +150,7 @@ int main(void)
     printf("closing a part again: %s\n", touch_in_child(r));
     munmap(b, 1 * GiB);
     printf("touching unmapped memory: %s\n", touch_in_child(b));
+    cage();
+    lowest();
     return 0;
 }
