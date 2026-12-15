@@ -237,7 +237,12 @@ pub struct Proc {
     backed: BTreeMap<u64, (u64, u64, u64)>,
     brk_start: u64,
     brk: u64,
+    /// Where the next search for free addresses starts (`mmap`).
     mmap_next: u64,
+    /// Addresses its `mmap` requests hold: start → end (step 5k). Freed
+    /// by `munmap`, used again, and a free address a program names is
+    /// given, as on Linux.
+    areas: BTreeMap<u64, u64>,
     fds: Vec<Option<Fd>>,
     cwd: String,
     /// Its file mode mask (umask).
@@ -1060,13 +1065,14 @@ impl World {
         let (_, phent, phnum) = elf.headers();
         let mut start = elf.entry + bias;
         let mut loader = 0;
+        let mut loader_top = 0;
         if let Some(path) = elf.interpreter() {
             let ld = files::library(path).ok_or(Error::InvalidArgument)?;
             let le = Elf::parse_movable(ld).ok_or(Error::InvalidArgument)?;
             if !le.movable || le.interpreter().is_some() {
                 return Err(Error::InvalidArgument);
             }
-            self.place(p, &le, LOADER_BASE, None)?;
+            loader_top = self.place(p, &le, LOADER_BASE, None)?.0;
             loader = LOADER_BASE;
             start = le.entry + LOADER_BASE;
         }
@@ -1076,6 +1082,15 @@ impl World {
             pr.brk_start = brk;
             pr.brk = brk;
             pr.mmap_next = MMAP_BASE;
+            pr.areas.clear();
+            // Where the program and its loader sit is not free for `mmap`.
+            if elf.movable {
+                pr.areas.insert(bias, brk);
+            }
+            if loader != 0 {
+                pr.areas
+                    .insert(LOADER_BASE, loader_top.next_multiple_of(PAGE));
+            }
         }
 
         // Its stack: strings at the top, then the vectors Linux programs
@@ -1208,6 +1223,7 @@ impl World {
             brk_start: 0,
             brk: 0,
             mmap_next: MMAP_BASE,
+            areas: BTreeMap::new(),
             fds: Vec::new(),
             cwd: String::from("/bin"),
             umask: 0o022,

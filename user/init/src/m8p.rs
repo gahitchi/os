@@ -22,7 +22,10 @@ untouched pages read as zeros: yes\n\
 after giving it back: zeros\n\
 400 pages 2 MiB apart: all kept\n\
 closing a part again: stopped (segmentation fault)\n\
-touching unmapped memory: stopped (segmentation fault)\n";
+touching unmapped memory: stopped (segmentation fault)\n\
+cage: 20 tries of 32 GiB, given back each time; a free address named is given: yes\n\
+cage: a piece on a 32 GiB boundary, opened and written: yes\n\
+cage: asking for a taken place without replacing: EEXIST\n";
 
 /// What the Linux test program `events` prints (`user/linux/tests/events.c`).
 const EVENTS_SAYS: &str = "eventfd adds up: 7\n\

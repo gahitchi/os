@@ -427,6 +427,17 @@ process has 64 page tables (a 256 KiB pool). The test program `mem`
 (check 144, two-world) reserves 8 GiB, opens parts, reads into untouched
 memory and checks that untouchable and unmapped memory fault.
 
+Addresses (step 5k): each process keeps the ranges its `mmap` requests
+hold (`Proc::areas`, plus where a movable program and the library loader
+sit). `munmap` frees them, so they are used again; a search starts where
+the last one ended, then from the start. A free address the program
+names is given, as on Linux, and `MAP_FIXED_NOREPLACE` on a taken one is
+`EEXIST`. Claude Code 2.1.345's engine reserves its 32 GiB heap "cage"
+that way: it tries addresses of its own choosing, gives back each one
+that landed elsewhere, then reserves 32 GiB more than it needs and keeps
+a piece on a 32 GiB boundary. Before, addresses were never reused and
+the 512 GiB ran out. `mem` repeats this.
+
 ## Event tools (step 5b, decision 186)
 
 `events.rs`: eventfd (`EFD_SEMAPHORE`, `EFD_NONBLOCK`), timerfd

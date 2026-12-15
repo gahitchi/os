@@ -180,6 +180,7 @@ impl World {
                         self.unmap_page(p, page);
                     }
                     self.set_lazy(p, a[0], end, |_| None, None);
+                    self.area_remove(p, a[0], end);
                     0
                 }
             }
@@ -433,6 +434,7 @@ impl World {
     fn mmap(&mut self, p: usize, a: [u64; 6]) -> i64 {
         const MAP_FIXED: u64 = 0x10;
         const MAP_ANONYMOUS: u64 = 0x20;
+        const MAP_FIXED_NOREPLACE: u64 = 0x10_0000;
         let (hint, len, prot, flags, fd, off) = (a[0], a[1], a[2], a[3], a[4], a[5]);
         if len == 0 || len > LIMIT || !off.is_multiple_of(PAGE) {
             return -e::EINVAL;
@@ -446,20 +448,35 @@ impl World {
             None
         };
         let len = len.next_multiple_of(PAGE);
-        let base = if flags & MAP_FIXED != 0 {
+        let top = STACK_TOP - STACK_MAX;
+        let base = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
             if !hint.is_multiple_of(PAGE) {
                 return -e::EINVAL;
             }
+            if flags & MAP_FIXED == 0 && !self.area_free(p, hint, hint.saturating_add(len)) {
+                return -e::EEXIST;
+            }
+            hint
+        } else if hint.is_multiple_of(PAGE)
+            && hint >= MMAP_BASE
+            && hint.saturating_add(len) <= top
+            && self.area_free(p, hint, hint + len)
+        {
+            // A free address the program names is its own, as on Linux
+            // (a JavaScript engine places its heap at an address of its
+            // choosing, step 5k).
             hint
         } else {
-            let pr = self.proc_mut(p);
-            let b = pr.mmap_next;
-            pr.mmap_next += len + PAGE;
-            b
+            match self.area_find(p, len, top) {
+                Some(b) => b,
+                None => return -e::ENOMEM,
+            }
         };
-        if base + len > STACK_TOP - STACK_MAX {
+        if base + len > top {
             return -e::ENOMEM;
         }
+        self.area_remove(p, base, base + len);
+        self.proc_mut(p).areas.insert(base, base + len);
         let f = page_flags(prot);
         if file.is_none() {
             // Fresh memory gets its pages when first touched (milestone
@@ -528,6 +545,62 @@ impl World {
             self.put(p, base, &b[from..from + n]);
         }
         base as i64
+    }
+
+    /// True if no `mmap` area of process `p` overlaps `start..end`.
+    fn area_free(&self, p: usize, start: u64, end: u64) -> bool {
+        self.proc(p)
+            .areas
+            .range(..end)
+            .next_back()
+            .is_none_or(|(_, &e)| e <= start)
+    }
+
+    /// Free addresses for `len` bytes below `top`: searched from where
+    /// the last search ended, then from the start again, so addresses a
+    /// program gave back are used again (step 5k: a JavaScript engine
+    /// that reserves 32 GiB a few times and gives most of it back ran
+    /// out of the 512 GiB before).
+    fn area_find(&mut self, p: usize, len: u64, top: u64) -> Option<u64> {
+        let from = self.proc(p).mmap_next.clamp(MMAP_BASE, top);
+        let found = [from, MMAP_BASE].into_iter().find_map(|start| {
+            let areas = &self.proc(p).areas;
+            let mut at = start;
+            // An area that reaches over `start` pushes it on.
+            if let Some((_, &e)) = areas.range(..=start).next_back() {
+                at = at.max(e);
+            }
+            for (&s, &e) in areas.range(start..) {
+                if s >= at + len {
+                    break;
+                }
+                at = at.max(e);
+            }
+            (at + len <= top).then_some(at)
+        })?;
+        // A page left free after it, as before: an overrun meets a fault.
+        self.proc_mut(p).mmap_next = found + len + PAGE;
+        Some(found)
+    }
+
+    /// `start..end` of process `p` is no longer held by `mmap`.
+    pub fn area_remove(&mut self, p: usize, start: u64, end: u64) {
+        let areas = &mut self.proc_mut(p).areas;
+        let hit: Vec<(u64, u64)> = areas
+            .range(..end)
+            .rev()
+            .take_while(|(_, e)| **e > start)
+            .map(|(&s, &e)| (s, e))
+            .collect();
+        for (s, e) in hit {
+            areas.remove(&s);
+            if s < start {
+                areas.insert(s, start);
+            }
+            if e > end {
+                areas.insert(end, e);
+            }
+        }
     }
 
     /// mprotect: what a program may do with its pages. A C library asks
@@ -720,6 +793,7 @@ impl World {
             child.brk_start = pr.brk_start;
             child.brk = pr.brk;
             child.mmap_next = pr.mmap_next;
+            child.areas = pr.areas.clone();
             child.lazy = pr.lazy.clone();
             child.backed = pr.backed.clone();
             child.umask = pr.umask;
