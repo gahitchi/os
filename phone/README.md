@@ -11,7 +11,7 @@ Alaya's phone version starts as a clean Android, with no bloatware and no tracke
 
 ## What's here so far
 
-`ci/audit.sh` and the `phone` workflow form the **phone-home audit**. CI starts a plain Android with no Google in the emulator. It records every server the phone tries to reach while it starts up and sits idle. Then it switches on our clean settings (`ci/clean-settings.sh`), restarts the phone, and records the same thing again. The run's summary lists:
+`ci/audit.sh` and the `phone` workflow form the **phone-home audit**. CI starts a plain Android with no Google in the emulator. It switches off the emulator's pretend Wi-Fi (the recording only sees mobile data), restarts, and records every server the phone tries to reach while it starts up and sits idle. Then it switches on our clean settings (`ci/clean-settings.sh`), restarts the phone, and records the same thing again. The run's summary lists:
 
 - which system apps are installed, and whether any Google parts are among them;
 - every server the phone contacted before our settings, and every one after.

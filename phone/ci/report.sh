@@ -2,7 +2,7 @@
 # Alaya phone: turn the recorded traffic into a plain report (runs after the emulator stops).
 set -euo pipefail
 PCAP=$1; OUT=${OUT:-phone-audit}
-SET=$(cat "$OUT/marker-settings.txt"); AFTER=$(cat "$OUT/marker-after.txt")
+BEFORE=$(cat "$OUT/marker-before.txt"); SET=$(cat "$OUT/marker-settings.txt"); AFTER=$(cat "$OUT/marker-after.txt")
 
 # Every DNS question the phone asked: "<time> <name>".
 tcpdump -tt -n -r "$PCAP" 'udp port 53' 2>/dev/null \
@@ -25,7 +25,7 @@ tcpdump -tt -n -r "$PCAP" udp 2>/dev/null | awk -v a="$AFTER" 'int($1) >= a { pr
 echo "UDP destinations after the restart:"; cat "$OUT/after-udp.txt"
 echo "DNS questions after the restart:"; awk -v a="$AFTER" '$1 >= a' "$OUT/dns.txt"
 
-awk -v s="$SET" '$1 <  s {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/before.txt"
+awk -v b="$BEFORE" -v s="$SET" '$1 >= b && $1 < s {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/before.txt"
 CANARY=pool.ntp.org  # the clock server we chose; the audit asks for it on purpose
 awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/after-all.txt"
 grep -qx "$CANARY" "$OUT/after-all.txt" && CANARY_SEEN=yes || CANARY_SEEN=no

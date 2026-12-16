@@ -32,6 +32,15 @@ echo "System apps installed: $(wc -l < "$OUT/system-apps.txt")"
 grep -E '^com\.google\.|^com\.android\.vending$' "$OUT/system-apps.txt" > "$OUT/google-apps.txt" || true
 echo "Google parts found: $(wc -l < "$OUT/google-apps.txt")"
 
+# The emulator's recording only sees its mobile-data link, not its pretend Wi-Fi.
+# So Wi-Fi is switched off and the phone restarted before anything is measured;
+# then every connection goes over the link we can see.
+echo "Switching off the emulator's pretend Wi-Fi, so all traffic goes over the recorded link..."
+adb shell svc wifi disable || true
+adb reboot
+sleep 10
+wait_boot
+date +%s > "$OUT/marker-before.txt"
 idle
 date +%s > "$OUT/marker-settings.txt"
 bash "$(dirname "$0")/clean-settings.sh"
