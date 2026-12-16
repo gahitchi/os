@@ -299,6 +299,15 @@ impl Store {
         Ok((f != 0).then_some(f))
     }
 
+    /// The person's private documents this app may see (the Linux world
+    /// only; milestone 8b, step 5l).
+    pub fn private_files(&self) -> Result<Vec<u64>, Status> {
+        let n = self.call(fs::PRIVATE_FILES, &[])?[1] as usize;
+        Ok((0..n.min(fs::XFER_BYTES / 8))
+            .map(|i| u64::from_le_bytes(xfer()[8 * i..8 * i + 8].try_into().unwrap()))
+            .collect())
+    }
+
     /// The person hands their private `file` to `app`'s job (the
     /// desktop, after the person said yes; decision 64).
     pub fn job_hand(&self, app: u64, file: u64) -> Result<(), Status> {

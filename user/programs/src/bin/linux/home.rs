@@ -86,6 +86,10 @@ pub struct Home {
     born: Cell<u64>,
     /// When each file or folder was last changed this run.
     changed: RefCell<BTreeMap<u64, u64>>,
+    /// The person's private files hidden from the request being answered
+    /// (step 5l): a program Alaya downloads, working directly in Linux
+    /// home, finds them nowhere, as on a side copy (decision 64).
+    hidden: RefCell<Vec<u64>>,
 }
 
 /// A store answer as a Linux error.
@@ -123,6 +127,7 @@ impl Home {
             now: Cell::new(0),
             born: Cell::new(0),
             changed: RefCell::new(BTreeMap::new()),
+            hidden: RefCell::new(Vec::new()),
         }
     }
 
@@ -155,6 +160,25 @@ impl Home {
     /// When the world started (the time of things that never change).
     pub fn born(&self) -> u64 {
         self.born.get()
+    }
+
+    /// Hide these files (and what is in them) from the requests that
+    /// follow; an empty list hides nothing.
+    pub fn hide(&self, files: Vec<u64>) {
+        *self.hidden.borrow_mut() = files;
+    }
+
+    /// Is file or folder `f` hidden now?
+    pub fn hides(&self, f: u64) -> bool {
+        self.hidden.borrow().contains(&f)
+    }
+
+    /// `name` in folder `dir`, unless it is hidden.
+    fn look(&self, dir: u64, name: &str) -> Result<u64, i64> {
+        match self.store.lookup(dir, name).map_err(errno)? {
+            f if self.hides(f) => Err(-e::ENOENT),
+            f => Ok(f),
+        }
     }
 
     /// The store, as the person logged in.
@@ -201,7 +225,7 @@ impl Home {
             if !dir {
                 return Err(-e::ENOTDIR);
             }
-            f = self.store.lookup(f, &stored(part)).map_err(errno)?;
+            f = self.look(f, &stored(part))?;
             dir = self.store.stat(f).map_err(errno)?.2;
         }
         Ok((f, dir))
@@ -215,7 +239,7 @@ impl Home {
         };
         let mut f = self.root()?;
         for part in up {
-            f = self.store.lookup(f, &stored(part)).map_err(errno)?;
+            f = self.look(f, &stored(part))?;
             if !self.store.stat(f).map_err(errno)?.2 {
                 return Err(-e::ENOTDIR);
             }
@@ -260,6 +284,13 @@ impl Home {
     /// Make `name` (a file, or a folder) in `dir`.
     fn make(&self, dir: u64, name: &str, folder: bool) -> Result<u64, i64> {
         let kept = stored(name);
+        // A hidden file's name stays taken, without saying by what.
+        if !self.hidden.borrow().is_empty()
+            && let Ok(f) = self.store.lookup(dir, &kept)
+            && self.hides(f)
+        {
+            return Err(-e::EACCES);
+        }
         let f = if folder {
             self.store.mkdir(dir, &kept)
         } else {
@@ -284,7 +315,7 @@ impl Home {
         let entries = self.store.list(dir).map_err(errno)?;
         Ok(entries
             .into_iter()
-            .filter(|x| x.name != LONG_NAMES)
+            .filter(|x| x.name != LONG_NAMES && !self.hides(x.file))
             .map(|x| {
                 let name = long
                     .iter()
@@ -605,8 +636,12 @@ impl Home {
     pub fn mkdir(&mut self, path: &str) -> i64 {
         let r = (|| {
             let (dir, name) = self.parent(path)?;
-            if self.store.lookup(dir, &stored(name)).is_ok() {
-                return Err(-e::EEXIST);
+            if let Ok(f) = self.store.lookup(dir, &stored(name)) {
+                return Err(if self.hides(f) {
+                    -e::EACCES
+                } else {
+                    -e::EEXIST
+                });
             }
             self.make(dir, name, true)
         })();
@@ -621,7 +656,7 @@ impl Home {
         let r = (|| {
             let (dir, name) = self.parent(path)?;
             let kept = stored(name);
-            let f = self.store.lookup(dir, &kept).map_err(errno)?;
+            let f = self.look(dir, &kept)?;
             let is_dir = self.store.stat(f).map_err(errno)?.2;
             if is_dir != folder {
                 return Err(if folder { -e::ENOTDIR } else { -e::EISDIR });
@@ -659,11 +694,14 @@ impl Home {
             let (fdir, fname) = self.parent(from)?;
             let (tdir, tname) = self.parent(to)?;
             let (fk, tk) = (stored(fname), stored(tname));
-            let f = self.store.lookup(fdir, &fk).map_err(errno)?;
+            let f = self.look(fdir, &fk)?;
             if fdir == tdir && fk == tk {
                 return Ok(());
             }
             if let Ok(t) = self.store.lookup(tdir, &tk) {
+                if self.hides(t) {
+                    return Err(-e::EACCES);
+                }
                 let (fd, td) = (
                     self.store.stat(f).map_err(errno)?.2,
                     self.store.stat(t).map_err(errno)?.2,

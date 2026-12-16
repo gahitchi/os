@@ -24,6 +24,23 @@ impl World {
     /// again later with the same arguments, so they change nothing before
     /// they know they can finish.
     pub fn request(&mut self, t: usize, nr: u64, a: [u64; 6]) -> Ans {
+        // The person's private files, for a program Alaya downloaded that
+        // works directly in Linux home: nowhere to be found (step 5l).
+        let hide = self.hidden_for(self.task(t).proc);
+        if hide.is_empty() {
+            return self.answer_request(t, nr, a);
+        }
+        if let Some(h) = self.home.as_ref() {
+            h.hide(hide);
+        }
+        let r = self.answer_request(t, nr, a);
+        if let Some(h) = self.home.as_ref() {
+            h.hide(Vec::new());
+        }
+        r
+    }
+
+    fn answer_request(&mut self, t: usize, nr: u64, a: [u64; 6]) -> Ans {
         let p = self.task(t).proc;
         let sys = sys_of(nr);
         self.touch_args(p, sys, a);

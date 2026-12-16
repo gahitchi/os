@@ -137,6 +137,28 @@ int main(int argc, char **argv)
      * there for this program until the person hands it over; it waits
      * while Alaya asks. */
     if (argc > 1 && rt_streq(argv[1], "private")) {
+        /* Not even its name shows in the folder (step 5l: also when it
+         * works directly in Linux home). */
+        static char ents[4096];
+        int listed = 0;
+        long d = sys6(NR_openat, AT_FDCWD, (long)"/home", O_RDONLY, 0, 0, 0);
+        long got_n;
+        while (d >= 0 && (got_n = sys3(NR_getdents64, d, (long)ents, sizeof ents)) > 0) {
+            for (long at = 0; at < got_n;) {
+                unsigned short reclen = *(unsigned short *)(ents + at + 16);
+                if (rt_streq(ents + at + 19, "passport.txt"))
+                    listed = 1;
+                at += reclen;
+            }
+        }
+        if (d >= 0)
+            sys1(NR_close, d);
+        if (argc > 2) {
+            rt_puts("private: run ");
+            rt_puts(argv[2]);
+            rt_puts("\n");
+        }
+        rt_puts(listed ? "private: listed\n" : "private: not listed\n");
         char got[64];
         long fd = sys6(NR_openat, AT_FDCWD, (long)"/home/passport.txt", O_RDONLY, 0, 0, 0);
         long n = fd >= 0 ? sys3(NR_read, fd, (long)got, sizeof got - 1) : -1;

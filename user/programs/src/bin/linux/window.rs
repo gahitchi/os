@@ -219,7 +219,7 @@ impl World {
         // Where it may connect: its maker's list, then what the person
         // allows (decision 173).
         if let (Some(which), Some(job)) = (guarded, self.jobs[j].as_mut()) {
-            job.guard = Some(crate::guard::Guard::new(which, window));
+            job.guard = Some(crate::guard::Guard::new(which, window, !side));
         }
         // It leads its own session, and this terminal is its terminal.
         let pid = self.proc(p).pid;

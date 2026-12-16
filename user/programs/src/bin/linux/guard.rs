@@ -29,6 +29,8 @@ use crate::{Ans, Block, World, e};
 
 /// Milliseconds between looks at the person's answer.
 const LOOK_MS: u64 = 100;
+/// Milliseconds between asking the store which files are private.
+const PRIVATE_MS: u64 = 1000;
 
 /// What may happen to a connection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,17 +66,31 @@ pub struct Guard {
     refused: Vec<String>,
     /// Private files the person did not hand over, this run.
     kept_back: Vec<u64>,
+    /// It works directly in Linux home, not on a side copy (step 5l):
+    /// the world itself hides the person's private files from it.
+    direct: bool,
+    /// Private files the person handed over, this run (direct only; on
+    /// a side copy the store keeps them with the job).
+    handed: Vec<u64>,
+    /// The person's private files, as the store last said, and when to
+    /// ask again (a file marked private meanwhile is hidden soon after).
+    private: Vec<u64>,
+    private_next_ms: u64,
     held: Option<Held>,
 }
 
 impl Guard {
-    pub fn new(which: usize, window: u64) -> Guard {
+    pub fn new(which: usize, window: u64, direct: bool) -> Guard {
         Guard {
             which,
             window,
             allowed: Vec::new(),
             refused: Vec::new(),
             kept_back: Vec::new(),
+            direct,
+            handed: Vec::new(),
+            private: Vec::new(),
+            private_next_ms: 0,
             held: None,
         }
     }
@@ -186,6 +202,8 @@ impl World {
                 );
                 if v == Verdict::No {
                     g.kept_back.push(f);
+                } else if !g.handed.contains(&f) {
+                    g.handed.push(f);
                 }
                 return v;
             }
@@ -240,7 +258,8 @@ impl World {
     }
 
     /// Process `p` names `path` (from `dirfd`): if it is a private file
-    /// of the person's that its approved program's side copy hides, the
+    /// of the person's hidden from its approved program (by its side
+    /// copy, or by the world when it works directly), the
     /// request waits while Alaya asks the person to hand it over
     /// (decision 64). The answer for now, or none to go on as usual.
     pub fn private_asked(&mut self, p: usize, dirfd: u64, path: u64) -> Option<Ans> {
@@ -255,7 +274,15 @@ impl World {
             return None;
         }
         let (dir, leaf) = home.parent(&full).ok()?;
-        let f = home.store().job_private(dir, leaf).ok()??;
+        let direct = self.jobs[j].as_ref()?.guard.as_ref()?.direct;
+        let f = if direct {
+            // Hidden by the world itself (step 5l): one of the person's
+            // private files, not handed over yet.
+            let f = home.store().lookup(dir, &crate::home::stored(leaf)).ok()?;
+            home.hides(f).then_some(f)?
+        } else {
+            home.store().job_private(dir, leaf).ok()??
+        };
         let g = self.jobs[j].as_mut()?.guard.as_mut()?;
         if g.kept_back.contains(&f) {
             return None;
@@ -299,6 +326,37 @@ impl World {
             let _ = self.look_at_hold(j);
         }
         Ans::Wait(Block::Retry)
+    }
+
+    /// The person's private files to hide from process `p`'s request:
+    /// none, unless it runs for a program Alaya downloaded that works
+    /// directly in Linux home (step 5l; decision 64). On a side copy the
+    /// store hides them itself.
+    pub fn hidden_for(&mut self, p: usize) -> Vec<u64> {
+        let j = self.proc(p).job;
+        let Some(home) = self.home.as_ref() else {
+            return Vec::new();
+        };
+        let Some(g) = self.jobs[j].as_mut().and_then(|x| x.guard.as_mut()) else {
+            return Vec::new();
+        };
+        if !g.direct {
+            return Vec::new();
+        }
+        let now = alaya_sys::rt::now_ms();
+        if now >= g.private_next_ms {
+            match home.store().private_files() {
+                Ok(v) => g.private = v,
+                // Not known: hide what was private before.
+                Err(x) => say!("private files not known ({x}): hiding the last list"),
+            }
+            g.private_next_ms = now + PRIVATE_MS;
+        }
+        g.private
+            .iter()
+            .filter(|f| !g.handed.contains(f))
+            .copied()
+            .collect()
     }
 
     /// Job `j` ended: a question still up for it goes away.

@@ -279,6 +279,34 @@ impl<D: Disk> Store<D> {
             .is_some())
     }
 
+    /// Every document the person marked private (milestone 8b, step 5l):
+    /// the Linux world hides them from a program Alaya downloads that
+    /// works directly in Linux home, as a side copy does (decision 64).
+    pub fn private_files(&mut self, p: Person) -> Result<Vec<FileId>, Error> {
+        let Store { dev, branches, .. } = self;
+        let b = branches.get_mut(&p).ok_or(Error::Locked)?;
+        Ok(b.trees[Class::Apps as usize]
+            .collect(dev, &b.keys, k_private(0), k_private(u64::MAX))?
+            .into_iter()
+            .filter(|(k, _)| k.0 == RECORDS | K_PRIVATE)
+            .map(|(k, _)| FileId::new(k.1, Class::Documents))
+            .collect())
+    }
+
+    /// The person hands their private `file` to `app` for one run that
+    /// works directly, without a side copy (step 5l; decision 64): the
+    /// app itself keeps it hidden from everything else it runs, and the
+    /// history says the file was given to that app (it may have been sent
+    /// online), as [`Store::job_hand`] does for a job.
+    pub fn hand_direct(&mut self, p: Person, app: App, file: FileId) -> Result<(), Error> {
+        self.ok()?;
+        if !self.is_private(p, file)? {
+            return Err(Error::BadRequest);
+        }
+        self.room(2, false)?;
+        self.note(p, app, file, crate::what::HANDED)
+    }
+
     /// `app` read `file`: if it is private, the app is marked (the first
     /// time only). Returns whether the app is marked now. Alaya's trusted
     /// carriers (the desktop, the store, the clipboard) are never marked
