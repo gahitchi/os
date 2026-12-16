@@ -153,6 +153,11 @@ int main(int argc, char **argv)
         }
         if (d >= 0)
             sys1(NR_close, d);
+        if (argc > 2) {
+            rt_puts("private: run ");
+            rt_puts(argv[2]);
+            rt_puts("\n");
+        }
         rt_puts(listed ? "private: listed\n" : "private: not listed\n");
         char got[64];
         long fd = sys6(NR_openat, AT_FDCWD, (long)"/home/passport.txt", O_RDONLY, 0, 0, 0);

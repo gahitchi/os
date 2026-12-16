@@ -555,7 +555,7 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         "could not give passport.txt to the Linux world"
     );
     assert!(
-        x.keys("claude private{enter}", || screen() == 6, slow)
+        x.keys("claude private kept{enter}", || screen() == 6, slow)
             && x.keys("{down}{enter}", || screen() == 7, slow),
         "working directly, asking for a private file did not wait for the person"
     );
@@ -564,7 +564,7 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
             "{escape}",
             || log_ends(
                 &term,
-                "private: not listed\nprivate: kept back\ngoodbye\n[exit 0]\n"
+                "private: run kept\nprivate: not listed\nprivate: kept back\ngoodbye\n[exit 0]\n"
             ),
             slow
         ),
@@ -572,13 +572,13 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     );
     assert!(screen() == 0, "a direct run left a result to settle");
     assert!(
-        x.keys("claude private{enter}", || screen() == 6, slow)
+        x.keys("claude private handed{enter}", || screen() == 6, slow)
             && x.keys("{down}{enter}", || screen() == 7, slow)
             && x.keys(
                 "{enter}",
                 || log_ends(
                     &term,
-                    "private: not listed\nprivate: handed over: AB123456\ngoodbye\n[exit 0]\n"
+                    "private: run handed\nprivate: not listed\nprivate: handed over: AB123456\ngoodbye\n[exit 0]\n"
                 ),
                 slow
             ),
