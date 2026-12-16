@@ -195,3 +195,32 @@ fn reading_a_private_file_marks_the_app_until_it_closes() {
     // Marks are not grants.
     assert!(s.grants(1, None).unwrap().is_empty());
 }
+
+#[test]
+fn private_files_are_listed_and_handed_for_a_direct_run() {
+    use alaya_store::{Error, what};
+    let mut s = fresh();
+    let docs = s.root(Class::Documents);
+    let f = s.create(1, DESKTOP, docs, b"passport.txt", false).unwrap();
+    let g = s.create(1, DESKTOP, docs, b"notes.txt", false).unwrap();
+    assert!(s.private_files(1).unwrap().is_empty());
+    s.set_private(1, f, true).unwrap();
+    // Only the person's own, only the private ones.
+    assert_eq!(s.private_files(1).unwrap(), vec![f]);
+    assert!(s.private_files(2).unwrap().is_empty());
+    // Not private: nothing to hand.
+    assert_eq!(s.hand_direct(1, EDITOR, g), Err(Error::BadRequest));
+    s.hand_direct(1, EDITOR, f).unwrap();
+    s.commit(20).unwrap();
+    let newest = s.history(1).unwrap().iter().map(|m| m.cn).max().unwrap();
+    let ch = s.changes(1, newest).unwrap();
+    assert!(
+        ch.iter()
+            .any(|c| c.app == EDITOR && c.file == f && c.what & what::HANDED != 0),
+        "{ch:?}"
+    );
+    // Handing over does not make it less private.
+    assert_eq!(s.private_files(1).unwrap(), vec![f]);
+    s.set_private(1, f, false).unwrap();
+    assert!(s.private_files(1).unwrap().is_empty());
+}

@@ -658,16 +658,35 @@ Linux world in the person's history: that program may have sent it
 online. From then on the job sees that one file; reading it marks the
 Linux world as having read a private file (decision 27). **Keep back**:
 the request is answered "no such file" and the run does not ask about
-that file again. The next run asks again. Directly (without a side
-copy) private files are not hidden yet.
+that file again. The next run asks again.
+
+### Directly, too (step 5l, decision 196)
+
+When the person lets the program work directly in Linux home (no side
+copy), there is no store job to hide anything, so the Linux world hides
+the private files itself. Each request of a process whose run has a
+guard and works directly is answered with Linux home told which files
+to hide (`Home::hide`): the person's private files the world may see,
+asked from the store with `fs::PRIVATE_FILES` (the Linux world only) at
+most once a second, minus those handed over in this run. Hidden files
+and folders are "no such file" when named or walked through, left out
+of listings, and their names stay taken without saying by what
+(creating or renaming onto one is "permission denied"). Naming one asks
+the person exactly as on a side copy; **hand over** goes to the store as
+`fs::JOB_HAND` with no job, which only records the `what::HANDED` change
+(`Store::hand_direct`), and the world keeps the file in the run's guard
+from then on. Processes of the same world that the person runs
+themselves still see everything; programs Claude Code starts (its shell,
+git) belong to its run and see what it sees.
 
 Check 150 runs the test publisher's program with `private` on a side
-copy: held, handed over and read, on record in the history; the next
-run held again and kept back. Claude Code itself is now check 151 and
-its working session check 152.
+copy (held, handed over and read, on record in the history; the next
+run held again and kept back), then twice directly (kept back, then
+handed over, read and on record). Each run first lists `/home`: the
+private file is never listed. Claude Code itself is check 151 and its
+working session check 152.
 
 ## Next
 
-Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`):
-private files hidden when it works directly too, and a session with
-Anthropic's real service by hand.
+Claude Code (`/mnt/project-files/os-design/milestone-8b5-plan.md`): a
+session with Anthropic's real service by hand; then milestone 9.

@@ -722,6 +722,12 @@ pub mod files {
     /// 0. The Linux world only, for its own job: it asks the person
     /// instead of answering "no such file" at once.
     pub const JOB_PRIVATE: u64 = 96;
+    /// PRIVATE_FILES → n: the person's private documents the asking app
+    /// may see, n file ids (8 bytes each) in the transfer pages (milestone
+    /// 8b, step 5l). The Linux world only: it hides them from a program
+    /// Alaya downloads that works directly in Linux home. JOB_HAND with
+    /// the Linux world and no job hands one over for such a run.
+    pub const PRIVATE_FILES: u64 = 97;
     pub const ANSWERS_PER_DAY: u64 = 10;
     /// A question on Alaya's fixed list.
     pub const fn question_ok(q: u64) -> bool {

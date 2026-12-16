@@ -478,7 +478,10 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         x.keys(
             "{enter}",
             || screen() == 3
-                && log_has(&term, "private: handed over: AB123456\ngoodbye\n[exit 0]\n"),
+                && log_has(
+                    &term,
+                    "private: not listed\nprivate: handed over: AB123456\ngoodbye\n[exit 0]\n"
+                ),
             slow
         ),
         "the private file handed over could not be read"
@@ -488,26 +491,34 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         "throwing the work away did nothing"
     );
     // In the history: given to the Linux world, so it may have been sent
-    // online.
-    let h = me.call(fs::HISTORY, &[]);
-    assert!(h[0] == fs::st::OK && h[1] > 0);
-    // (Newest first: (moment, time) pairs.)
-    let mut moments = [0u64; 8];
-    let n = (h[1] as usize).min(8);
-    for (i, m) in moments.iter_mut().take(n).enumerate() {
-        *m = u64::from_le_bytes(me.buf()[16 * i..16 * i + 8].try_into().unwrap());
-    }
-    let handed = moments[..n].iter().any(|&cn| {
-        let r = me.call(fs::CHANGES, &[cn]);
-        let b = me.buf();
-        r[0] == fs::st::OK
-            && (0..r[1] as usize).any(|i| {
-                let w = |k: usize| {
-                    u64::from_le_bytes(b[24 * i + 8 * k..24 * i + 8 * k + 8].try_into().unwrap())
-                };
-                w(0) == fs::app_id(role::LINUX) && w(1) == passport && w(2) & fs::what::HANDED != 0
-            })
-    });
+    // online. (Newest first: (moment, time) pairs; the newest moment, and
+    // whether one after `since` says so.)
+    let handed_after = |since: u64| -> (u64, bool) {
+        let h = me.call(fs::HISTORY, &[]);
+        assert!(h[0] == fs::st::OK && h[1] > 0);
+        let mut moments = [0u64; 8];
+        let n = (h[1] as usize).min(8);
+        for (i, m) in moments.iter_mut().take(n).enumerate() {
+            *m = u64::from_le_bytes(me.buf()[16 * i..16 * i + 8].try_into().unwrap());
+        }
+        let handed = moments[..n].iter().filter(|&&cn| cn > since).any(|&cn| {
+            let r = me.call(fs::CHANGES, &[cn]);
+            let b = me.buf();
+            r[0] == fs::st::OK
+                && (0..r[1] as usize).any(|i| {
+                    let w = |k: usize| {
+                        u64::from_le_bytes(
+                            b[24 * i + 8 * k..24 * i + 8 * k + 8].try_into().unwrap(),
+                        )
+                    };
+                    w(0) == fs::app_id(role::LINUX)
+                        && w(1) == passport
+                        && w(2) & fs::what::HANDED != 0
+                })
+        });
+        (moments[0], handed)
+    };
+    let (newest, handed) = handed_after(0);
     assert!(
         handed,
         "the history does not say the private file was handed over"
@@ -521,7 +532,11 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
     assert!(
         x.keys(
             "{escape}",
-            || screen() == 3 && log_has(&term, "private: kept back\ngoodbye\n[exit 0]\n"),
+            || screen() == 3
+                && log_has(
+                    &term,
+                    "private: not listed\nprivate: kept back\ngoodbye\n[exit 0]\n"
+                ),
             slow
         ),
         "a private file kept back was not hidden"
@@ -530,8 +545,44 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         x.keys("t", || screen() == 0, slow),
         "throwing the work away did nothing"
     );
+    // Directly in Linux home (step 5l): hidden all the same, by the Linux
+    // world itself; asked for by name, Alaya asks you.
+    assert!(
+        x.keys("claude private{enter}", || screen() == 6, slow)
+            && x.keys("{down}{enter}", || screen() == 7, slow),
+        "working directly, asking for a private file did not wait for the person"
+    );
+    assert!(
+        x.keys(
+            "{escape}",
+            || log_ends(
+                &term,
+                "private: not listed\nprivate: kept back\ngoodbye\n[exit 0]\n"
+            ),
+            slow
+        ),
+        "working directly, a private file kept back was not hidden"
+    );
+    assert!(screen() == 0, "a direct run left a result to settle");
+    assert!(
+        x.keys("claude private{enter}", || screen() == 6, slow)
+            && x.keys("{down}{enter}", || screen() == 7, slow)
+            && x.keys(
+                "{enter}",
+                || log_ends(
+                    &term,
+                    "private: not listed\nprivate: handed over: AB123456\ngoodbye\n[exit 0]\n"
+                ),
+                slow
+            ),
+        "working directly, the private file handed over could not be read"
+    );
+    assert!(
+        handed_after(newest).1,
+        "working directly, the history does not say the private file was handed over"
+    );
     me.call(fs::PRIVATE, &[passport, 0]);
     pass(
-        "on a side copy your private files are invisible to a program Alaya downloads: when it asks for one, it waits while Alaya asks you; handed over, it reads that one file and your history says so; kept back, it is \"no such file\"",
+        "your private files are invisible to a program Alaya downloads, on a side copy and when it works directly: when it asks for one, it waits while Alaya asks you; handed over, it reads that one file and your history says so; kept back, it is \"no such file\"",
     );
 }

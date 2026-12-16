@@ -541,6 +541,22 @@ impl Server<'_> {
                 Ok(None)
             }
             fs::COPY_TEXT | fs::PASTE => Ok(None),
+            fs::PRIVATE_FILES => {
+                // Only the Linux world, which hides them from a program
+                // Alaya downloads that works directly (step 5l). Only
+                // those it can see at all.
+                if app != fs::app_id(role::LINUX) {
+                    return Err(Error::BadRequest);
+                }
+                let mut ids = Vec::new();
+                for f in s.private_files(p)? {
+                    if ids.len() < fs::XFER_BYTES / 8 && s.access(p, app, f, now)? != Access::No {
+                        ids.push(f.0);
+                    }
+                }
+                put_words(xfer(ch), 0, &ids);
+                Ok(Some(alloc::vec![ids.len() as u64]))
+            }
             fs::READ | fs::STAT => match need(s, w[0], false)? {
                 Access::Pinned(cn) => {
                     if label == fs::READ {
@@ -1619,8 +1635,15 @@ impl Server<'_> {
                 if ![fs::DESKTOP_APP, fs::INIT_APP].contains(&app) {
                     return Err(Error::BadRequest);
                 }
-                let j = s.job_of(p, w[0])?.ok_or(Error::NotFound)?;
-                s.job_hand(j.side, FileId(w[1]))?;
+                match s.job_of(p, w[0])? {
+                    Some(j) => s.job_hand(j.side, FileId(w[1]))?,
+                    // A run directly in Linux home (step 5l): the world
+                    // keeps it hidden from all else; the history says so.
+                    None if w[0] == fs::app_id(role::LINUX) => {
+                        s.hand_direct(p, w[0], FileId(w[1]))?;
+                    }
+                    None => return Err(Error::NotFound),
+                }
                 s.commit(now)?;
                 self.jobs = None;
                 alloc::vec![]
