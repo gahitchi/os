@@ -14,7 +14,10 @@ tcpdump -tt -n -r "$PCAP" 'tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-
   > "$OUT/connections.txt" || true
 
 awk -v s="$SET" '$1 <  s {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/before.txt"
-awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/after.txt"
+CANARY=alaya-canary.example.com
+awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/after-all.txt"
+grep -qx "$CANARY" "$OUT/after-all.txt" && CANARY_SEEN=yes || CANARY_SEEN=no
+grep -vx "$CANARY" "$OUT/after-all.txt" > "$OUT/after.txt" || true
 awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/connections.txt" | sort -u > "$OUT/after-connections.txt"
 
 {
@@ -27,9 +30,15 @@ awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/connections.txt" | sort -u > "$OUT/
   echo "- Servers looked up **before** our settings: **$(wc -l < "$OUT/before.txt")**"
   echo "- Servers looked up **after** our settings: **$(wc -l < "$OUT/after.txt")**"
   echo "- Connections opened after our settings: **$(wc -l < "$OUT/after-connections.txt")**"
+  echo "- Recorder still working after the restart (test lookup seen): **$CANARY_SEEN**"
   echo
   echo "### Before"; echo; sed 's/^/- /' "$OUT/before.txt"; echo
   echo "### After"; echo; sed 's/^/- /' "$OUT/after.txt"; echo
   echo "### Connections after"; echo; sed 's/^/- /' "$OUT/after-connections.txt"; echo
 } > "$OUT/report.md"
 cat "$OUT/report.md"
+
+fail=0
+if [ "$CANARY_SEEN" != yes ]; then echo "FAIL: the test lookup after the restart was not recorded, so the 'after' list can't be trusted." >&2; fail=1; fi
+if [ -s "$OUT/google-apps.txt" ]; then echo "FAIL: Google parts are installed: $(paste -sd, "$OUT/google-apps.txt")" >&2; fail=1; fi
+exit $fail

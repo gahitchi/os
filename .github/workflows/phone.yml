@@ -51,14 +51,16 @@ jobs:
           force-avd-creation: true
           disable-animations: true
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -tcpdump ${{ github.workspace }}/phone.pcap
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics -tcpdump ${{ github.workspace }}/phone.pcap
           script: bash phone/ci/audit.sh
 
       - name: Write the report
         if: always()
         run: |
-          bash phone/ci/report.sh phone.pcap
+          set +e
+          bash phone/ci/report.sh phone.pcap; status=$?
           cat phone-audit/report.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
 
       - name: Keep the results
         if: always()

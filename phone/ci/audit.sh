@@ -41,4 +41,9 @@ sleep 10
 wait_boot
 date +%s > "$OUT/marker-after.txt"
 idle
+# Proof the recorder still works after the restart: one lookup we make on purpose.
+# The report expects to find it, and leaves it out of the "after" list.
+echo "Making one test lookup on purpose (proves the recorder still works)..."
+adb shell ping -c 1 -W 2 alaya-canary.example.com >/dev/null 2>&1 || true
+sleep 5
 echo "Audit run finished."
