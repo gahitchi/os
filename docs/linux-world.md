@@ -677,7 +677,9 @@ the person exactly as on a side copy; **hand over** goes to the store as
 (`Store::hand_direct`), and the world keeps the file in the run's guard
 from then on. Processes of the same world that the person runs
 themselves still see everything; programs Claude Code starts (its shell,
-git) belong to its run and see what it sees.
+git) belong to its run and see what it sees. (Outside a side copy the
+Linux world sees only the Linux home files it made or was given, as any
+app; the check gives it the file first, as Alaya's Open window would.)
 
 Check 150 runs the test publisher's program with `private` on a side
 copy (held, handed over and read, on record in the history; the next

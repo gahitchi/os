@@ -546,7 +546,14 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         "throwing the work away did nothing"
     );
     // Directly in Linux home (step 5l): hidden all the same, by the Linux
-    // world itself; asked for by name, Alaya asks you.
+    // world itself; asked for by name, Alaya asks you. (Outside a side
+    // copy the Linux world sees only files it made or was given: here
+    // the file is given to it, as by Alaya's Open window.)
+    let linux = fs::app_id(role::LINUX);
+    assert!(
+        me.call(fs::GRANT, &[linux, passport, 1, 0, 0])[0] == fs::st::OK,
+        "could not give passport.txt to the Linux world"
+    );
     assert!(
         x.keys("claude private{enter}", || screen() == 6, slow)
             && x.keys("{down}{enter}", || screen() == 7, slow),
@@ -581,6 +588,7 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         handed_after(newest).1,
         "working directly, the history does not say the private file was handed over"
     );
+    me.call(fs::REVOKE, &[linux, passport]);
     me.call(fs::PRIVATE, &[passport, 0]);
     pass(
         "your private files are invisible to a program Alaya downloads, on a side copy and when it works directly: when it asks for one, it waits while Alaya asks you; handed over, it reads that one file and your history says so; kept back, it is \"no such file\"",
