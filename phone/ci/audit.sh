@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Alaya phone: the phone-home audit (runs inside the emulator job).
+# The emulator writes all its network traffic to $PCAP from the moment it starts.
+# This script marks the time when our clean settings start, so the report can
+# split the traffic into "before" and "after".
+set -euo pipefail
+OUT=${OUT:-phone-audit}
+IDLE=${IDLE:-150}
+mkdir -p "$OUT"
+
+wait_boot() {
+  echo "Waiting for the phone to finish starting..."
+  adb wait-for-device
+  for i in $(seq 1 120); do
+    if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+      echo "Phone started (after ${i} checks)."; return 0
+    fi
+    sleep 5
+  done
+  echo "The phone did not finish starting in 10 minutes." >&2; return 1
+}
+
+idle() {
+  echo "Letting the phone sit idle for $IDLE seconds, to see who it contacts..."
+  for s in $(seq "$IDLE" -30 1); do echo "  $s seconds left"; sleep $(( s < 30 ? s : 30 )); done
+}
+
+wait_boot
+echo "Android version: $(adb shell getprop ro.build.version.release | tr -d '\r') (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))" | tee "$OUT/version.txt"
+adb shell pm list packages -s | tr -d '\r' | sed 's/^package://' | sort > "$OUT/system-apps.txt"
+echo "System apps installed: $(wc -l < "$OUT/system-apps.txt")"
+grep -E '^com\.google\.|^com\.android\.vending$' "$OUT/system-apps.txt" > "$OUT/google-apps.txt" || true
+echo "Google parts found: $(wc -l < "$OUT/google-apps.txt")"
+
+idle
+date +%s > "$OUT/marker-settings.txt"
+bash "$(dirname "$0")/clean-settings.sh"
+echo "Restarting the phone with the clean settings..."
+adb reboot
+sleep 10
+wait_boot
+date +%s > "$OUT/marker-after.txt"
+idle
+echo "Audit run finished."
