@@ -21,7 +21,7 @@ LAST=$(tail -n1 "$OUT/packet-times.txt")
 echo "Recorded packets: $PACKETS in all, $PACKETS_AFTER after the restart; last at $LAST (restart marker $AFTER)."
 
 awk -v s="$SET" '$1 <  s {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/before.txt"
-CANARY=alaya-canary.example.com
+CANARY=pool.ntp.org  # the clock server we chose; the audit asks for it on purpose
 awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/after-all.txt"
 grep -qx "$CANARY" "$OUT/after-all.txt" && CANARY_SEEN=yes || CANARY_SEEN=no
 grep -vx "$CANARY" "$OUT/after-all.txt" > "$OUT/after.txt" || true
@@ -35,10 +35,10 @@ awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/connections.txt" | sort -u > "$OUT/
   echo "- System apps installed: **$(wc -l < "$OUT/system-apps.txt")**"
   echo "- Google parts among them: **$(wc -l < "$OUT/google-apps.txt")** $(paste -sd, "$OUT/google-apps.txt")"
   echo "- Servers looked up **before** our settings: **$(wc -l < "$OUT/before.txt")**"
-  echo "- Servers looked up **after** our settings: **$(wc -l < "$OUT/after.txt")**"
+  echo "- Servers looked up **after** our settings (not counting the clock server we chose): **$(wc -l < "$OUT/after.txt")**"
   echo "- Connections opened after our settings: **$(wc -l < "$OUT/after-connections.txt")**"
   echo "- Packets recorded: **$PACKETS** in all, **$PACKETS_AFTER** after the restart"
-  echo "- Recorder still working after the restart (test lookup seen): **$CANARY_SEEN**"
+  echo "- Our clock server used, so the recorder still works after the restart: **$CANARY_SEEN**"
   echo
   echo "### Before"; echo; sed 's/^/- /' "$OUT/before.txt"; echo
   echo "### After"; echo; sed 's/^/- /' "$OUT/after.txt"; echo
@@ -47,6 +47,6 @@ awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/connections.txt" | sort -u > "$OUT/
 cat "$OUT/report.md"
 
 fail=0
-if [ "$CANARY_SEEN" != yes ]; then echo "FAIL: the test lookup after the restart was not recorded, so the 'after' list can't be trusted." >&2; fail=1; fi
+if [ "$CANARY_SEEN" != yes ]; then echo "FAIL: the phone's lookup of our clock server (pool.ntp.org) was not recorded, so the 'after' list can't be trusted." >&2; fail=1; fi
 if [ -s "$OUT/google-apps.txt" ]; then echo "FAIL: Google parts are installed: $(paste -sd, "$OUT/google-apps.txt")" >&2; fail=1; fi
 exit $fail

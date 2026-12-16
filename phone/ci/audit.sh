@@ -40,11 +40,11 @@ adb reboot
 sleep 10
 wait_boot
 date +%s > "$OUT/marker-after.txt"
-# Proof the recorder still works after the restart: one lookup we make on purpose,
-# right away. The report expects to find it, and leaves it out of the "after" list.
+# Proof the recorder still works after the restart, and that our clock setting is used:
+# ask the phone to set its clock now. It must look up the server we chose (pool.ntp.org).
 sleep 20
-echo "Making one test lookup on purpose (proves the recorder still works)..."
-adb shell ping -c 1 -W 2 alaya-canary.example.com 2>&1 | head -2 || true
+echo "Asking the phone to set its clock now (proves the recorder works and our clock server is used)..."
+adb shell cmd network_time_update_service force_refresh 2>&1 | head -2 || true
 idle
 # Stop the phone gently, so the emulator writes the last recorded traffic to disk
 # (it keeps recent traffic in memory and loses it if stopped abruptly).
