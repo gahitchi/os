@@ -1,0 +1,72 @@
+name: Phone
+
+on:
+  pull_request:
+    paths: ["phone/**", ".github/workflows/phone.yml"]
+  push:
+    branches: [main]
+    paths: ["phone/**", ".github/workflows/phone.yml"]
+  workflow_dispatch:
+    inputs:
+      api-level:
+        description: "Android API level"
+        default: "36"
+      target:
+        description: "Emulator system (default = no Google)"
+        default: "default"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Phone-home audit (emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      API: ${{ inputs.api-level || '36' }}
+      TARGET: ${{ inputs.target || 'default' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install tcpdump
+        run: sudo apt-get install -y -qq tcpdump
+
+      - name: Start the phone and record what it contacts
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.API }}
+          target: ${{ env.TARGET }}
+          arch: x86_64
+          force-avd-creation: true
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics -tcpdump ${{ github.workspace }}/phone.pcap
+          script: bash phone/ci/audit.sh
+
+      - name: Write the report
+        if: always()
+        run: |
+          set +e
+          bash phone/ci/report.sh phone.pcap; status=$?
+          cat phone-audit/report.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-audit
+          path: |
+            phone-audit/
+            phone.pcap
