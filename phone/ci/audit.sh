@@ -46,4 +46,10 @@ idle
 echo "Making one test lookup on purpose (proves the recorder still works)..."
 adb shell ping -c 1 -W 2 alaya-canary.example.com >/dev/null 2>&1 || true
 sleep 5
+# Stop the phone gently, so the emulator writes the last recorded traffic to disk
+# (it keeps recent traffic in memory and loses it if stopped abruptly).
+echo "Stopping the phone so the recording is saved..."
+adb emu kill || true
+for i in $(seq 1 60); do pgrep -f qemu-system >/dev/null || break; sleep 2; done
+pgrep -f qemu-system >/dev/null && echo "The emulator is still running after 2 minutes." || echo "Phone stopped."
 echo "Audit run finished."

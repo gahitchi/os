@@ -13,6 +13,13 @@ tcpdump -tt -n -r "$PCAP" 'tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-
   | awk '{ split($5,a,"."); print int($1), a[1]"."a[2]"."a[3]"."a[4]":"a[5] }' | sed 's/:$//' \
   > "$OUT/connections.txt" || true
 
+# How much was recorded, and when, to tell "the phone was quiet" from "the recording stopped".
+tcpdump -tt -n -r "$PCAP" 2>/dev/null | awk '{print int($1)}' > "$OUT/packet-times.txt" || true
+PACKETS=$(wc -l < "$OUT/packet-times.txt")
+PACKETS_AFTER=$(awk -v a="$AFTER" '$1 >= a' "$OUT/packet-times.txt" | wc -l)
+LAST=$(tail -n1 "$OUT/packet-times.txt")
+echo "Recorded packets: $PACKETS in all, $PACKETS_AFTER after the restart; last at $LAST (restart marker $AFTER)."
+
 awk -v s="$SET" '$1 <  s {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/before.txt"
 CANARY=alaya-canary.example.com
 awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/after-all.txt"
@@ -30,6 +37,7 @@ awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/connections.txt" | sort -u > "$OUT/
   echo "- Servers looked up **before** our settings: **$(wc -l < "$OUT/before.txt")**"
   echo "- Servers looked up **after** our settings: **$(wc -l < "$OUT/after.txt")**"
   echo "- Connections opened after our settings: **$(wc -l < "$OUT/after-connections.txt")**"
+  echo "- Packets recorded: **$PACKETS** in all, **$PACKETS_AFTER** after the restart"
   echo "- Recorder still working after the restart (test lookup seen): **$CANARY_SEEN**"
   echo
   echo "### Before"; echo; sed 's/^/- /' "$OUT/before.txt"; echo
