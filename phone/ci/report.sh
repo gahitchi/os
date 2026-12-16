@@ -20,6 +20,11 @@ PACKETS_AFTER=$(awk -v a="$AFTER" '$1 >= a' "$OUT/packet-times.txt" | wc -l)
 LAST=$(tail -n1 "$OUT/packet-times.txt")
 echo "Recorded packets: $PACKETS in all, $PACKETS_AFTER after the restart; last at $LAST (restart marker $AFTER)."
 
+# Every place the phone sent UDP to after the restart (clock, DNS and others), for the record.
+tcpdump -tt -n -r "$PCAP" udp 2>/dev/null | awk -v a="$AFTER" 'int($1) >= a { print $5 }' | sed 's/:$//' | sort | uniq -c | sort -rn > "$OUT/after-udp.txt" || true
+echo "UDP destinations after the restart:"; cat "$OUT/after-udp.txt"
+echo "DNS questions after the restart:"; awk -v a="$AFTER" '$1 >= a' "$OUT/dns.txt"
+
 awk -v s="$SET" '$1 <  s {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/before.txt"
 CANARY=pool.ntp.org  # the clock server we chose; the audit asks for it on purpose
 awk -v a="$AFTER" '$1 >= a {print $2}' "$OUT/dns.txt" | sort -u > "$OUT/after-all.txt"

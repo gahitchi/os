@@ -45,6 +45,8 @@ date +%s > "$OUT/marker-after.txt"
 sleep 20
 echo "Asking the phone to set its clock now (proves the recorder works and our clock server is used)..."
 adb shell cmd network_time_update_service force_refresh 2>&1 | head -2 || true
+echo "Clock server setting: $(adb shell settings get global ntp_server | tr -d '\r')"
+adb shell dumpsys network_time_update_service 2>&1 | grep -iE 'server|ntp|result|uri' | head -15 | tee "$OUT/clock.txt" || true
 idle
 # Stop the phone gently, so the emulator writes the last recorded traffic to disk
 # (it keeps recent traffic in memory and loses it if stopped abruptly).
