@@ -990,6 +990,66 @@ pub mod seat {
         pub pretend_size: AtomicU64,
         /// Changes of screens so far (the client compares).
         pub layout: AtomicU64,
+        /// The card's 3D part (milestone 9): a [`gpu3d`] state, the kinds
+        /// of 3D work the card offers (bit per kind, [`gpu3d::VIRGL`]...),
+        /// the pixel the card drew and Alaya read back (0x00RRGGBB), how
+        /// long the drawing took in microseconds, and where it failed
+        /// (step << 32 | the card's answer).
+        pub gpu3d: AtomicU64,
+        pub gpu3d_kinds: AtomicU64,
+        pub gpu3d_pixel: AtomicU64,
+        pub gpu3d_us: AtomicU64,
+        pub gpu3d_error: AtomicU64,
+    }
+
+    /// The screen card's 3D part (milestone 9): the driver checks it once,
+    /// when it first starts. The card hands the drawing to the graphics
+    /// card of the machine Alaya runs on (in QEMU: virgl).
+    pub mod gpu3d {
+        /// Not checked yet.
+        pub const NOT_YET: u64 = 0;
+        /// The card has no 3D part: the screen works, drawing is Alaya's.
+        pub const NONE: u64 = 1;
+        /// The card drew a test picture and Alaya read it back.
+        pub const DRAWS: u64 = 2;
+        /// The card says it has a 3D part, but drawing failed.
+        pub const FAILED: u64 = 3;
+
+        /// Kinds of 3D work (the card's "capability sets"), as bits.
+        pub const VIRGL: u64 = 1 << 1;
+        pub const VIRGL2: u64 = 1 << 2;
+        pub const GFXSTREAM: u64 = 1 << 3;
+        pub const VENUS: u64 = 1 << 4;
+        pub const CROSS_DOMAIN: u64 = 1 << 5;
+        pub const DRM: u64 = 1 << 6;
+
+        /// The colour the test asks the card to fill with: red 0.2,
+        /// green 0.6, blue 1.0, which is 51, 153, 255 as bytes.
+        pub const TEST_COLOUR: [f32; 3] = [0.2, 0.6, 1.0];
+        pub const TEST_PIXEL: u64 = 0x0033_99ff;
+
+        /// Whether `got` is the test pixel, each colour within one step
+        /// (cards may round differently); the top byte is unused.
+        pub fn is_test_pixel(got: u64) -> bool {
+            (0..3).all(|i| {
+                let a = (got >> (i * 8)) & 0xff;
+                let b = (TEST_PIXEL >> (i * 8)) & 0xff;
+                a.abs_diff(b) <= 1
+            })
+        }
+
+        /// The kinds' names, for messages.
+        pub fn name(bit: u64) -> &'static str {
+            match bit {
+                VIRGL => "virgl",
+                VIRGL2 => "virgl2",
+                GFXSTREAM => "gfxstream",
+                VENUS => "venus (Vulkan)",
+                CROSS_DOMAIN => "cross-domain",
+                DRM => "drm",
+                _ => "other",
+            }
+        }
     }
 
     /// Kinds of input device, as the driver finds out from its name.

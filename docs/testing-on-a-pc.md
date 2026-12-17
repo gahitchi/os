@@ -90,6 +90,18 @@ when the app never got a wrong answer:
 cargo xtask test --accel kvm --cpus "$(nproc)" --long
 ```
 
+Milestone 9 adds the screen card's 3D part: the laptop's own graphics card
+draws for Alaya. It needs QEMU's OpenGL part (on Ubuntu or Debian the
+`qemu-system-modules-opengl` package; Arch's `qemu-full` has it):
+
+```sh
+cargo xtask run --gpu3d                       # opens QEMU's window with OpenGL
+cargo xtask test --accel kvm --cpus 2 --gpu3d # the 3D check must draw
+```
+
+The log then says `gpu: 3D works: the card filled a picture ...`. See
+[`fast-graphics.md`](fast-graphics.md).
+
 ## What a good run looks like
 
 With KVM on an Intel CPU the kernel should report, among other lines:

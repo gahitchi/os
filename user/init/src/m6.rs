@@ -16,7 +16,7 @@
 use alaya_programs::driver::{self as d, ARG_BDF, ARG_DEV_CODES, ARG_DEV_PAGES};
 use alaya_programs::seat::{self, InputPage, ScreenPage, ev, kind, pack, unpack};
 use alaya_programs::{load, run, store};
-use alaya_sys::abi::{BootInfo, FAULT_LABEL, iomap, map};
+use alaya_sys::abi::{BootInfo, FAULT_LABEL, boot_flags, iomap, map};
 use alaya_sys::program::{self, Parent, Program, Slots, Spec};
 use alaya_sys::{Kind, rights};
 
@@ -80,6 +80,43 @@ pub(crate) struct Seat<'a> {
     pub(crate) reply: u64,
     pub(crate) screen: [u64; seat::SCREEN_PAGES as usize],
     pub(crate) screen_pages: u64,
+}
+
+/// Where the screen driver's shared page is in init, for [`gpu3d`].
+static SCREEN_VA: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The screen card's 3D part (milestone 9): the screen driver asked the
+/// card to fill a picture with a colour and read it back when it first
+/// started. A card without a 3D part passes (Alaya draws by itself); a
+/// machine started for 3D (`gpu3d`) must draw.
+pub fn gpu3d(info: &BootInfo, pass: &mut dyn FnMut(&str)) {
+    let va = SCREEN_VA.load(core::sync::atomic::Ordering::Relaxed);
+    if va == 0 {
+        return; // a run without the desktop checks
+    }
+    // SAFETY: the shared page is mapped at `va` for good.
+    let sp = unsafe { &*(va as *const ScreenPage) };
+    let want3d = info.flags & boot_flags::GPU3D != 0;
+    match load(&sp.gpu3d) {
+        seat::gpu3d::DRAWS => {
+            say!(
+                "screen: the card's 3D part drew {:#08x} for Alaya in {} us (kinds of 3D work: {:#x})",
+                load(&sp.gpu3d_pixel),
+                load(&sp.gpu3d_us),
+                load(&sp.gpu3d_kinds)
+            );
+            pass("the screen card's 3D part draws a picture and Alaya reads it back");
+        }
+        seat::gpu3d::NONE if !want3d => {
+            say!("screen: this card has no 3D part (start with --gpu3d for one)");
+            pass("the screen card's 3D part draws, or the card says it has none");
+        }
+        other => panic!(
+            "the screen card's 3D part did not draw (state {other}, pixel {:#x}, error {:#x})",
+            load(&sp.gpu3d_pixel),
+            load(&sp.gpu3d_error)
+        ),
+    }
 }
 
 pub(crate) fn screen_page(d: &Dev) -> &'static ScreenPage {
@@ -441,6 +478,10 @@ pub fn run<'a>(
     let (w, h) = (load(&sp.width), load(&sp.height));
     say!("screen: {w} by {h} pixels, locked to its own memory");
     pass("the screen driver starts, locked to its own memory, and finds the screen size");
+
+    // The card's 3D part is checked last (milestone 9, [`gpu3d`]), so the
+    // numbers of the checks before stay as they are.
+    SCREEN_VA.store(g.shared_va, core::sync::atomic::Ordering::Relaxed);
 
     draw_test_picture(w, h);
     assert!(

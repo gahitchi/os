@@ -210,6 +210,8 @@ pub fn start(platform: &crate::acpi::Platform) -> ! {
             info.flags |= boot_flags::DESK;
         } else if word == "claude-code" {
             info.flags |= boot_flags::CLAUDE_CODE;
+        } else if word == "gpu3d" {
+            info.flags |= boot_flags::GPU3D;
         }
     }
     for c in 0..(percpu::count() as usize).min(MAX_CORES) {

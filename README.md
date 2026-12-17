@@ -13,6 +13,13 @@ The full design is in [`docs/design/`](docs/design/), starting with
 
 ## Status
 
+**Milestone 9 (started): fast graphics.** QEMU's screen card has a 3D
+part that hands Alaya's drawing to the real graphics card of the machine
+it runs on. Alaya's screen driver now finds it, lists what kinds of 3D work
+it offers, and checks that it really draws: the card fills a picture with
+a colour and Alaya reads it back (`cargo xtask run --gpu3d`). How it works
+and what comes next: [`docs/fast-graphics.md`](docs/fast-graphics.md).
+
 **Milestone 8 (in progress): apps that are not built in.** Apps come as
 signed bundles you install and approve line by line; updates can never take
 more on their own, go on trial, and slip back by themselves when clearly
