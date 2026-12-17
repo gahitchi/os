@@ -165,6 +165,11 @@ options:
                     Alaya downloads Claude Code from Anthropic over the
                     real internet and starts it; 8 GiB of memory, bigger
                     disks, an hour (never publish this disk image)
+  --gpu3d           the screen card with its 3D part (virgl): this
+                    machine's graphics card draws for Alaya. Needs a
+                    display with OpenGL (default gtk,gl=on; on a machine
+                    without a screen, start Xvfb and set DISPLAY). Tests
+                    then require the 3D check to draw
   --timeout <secs>  give up after this long (test only, default 300, or
                     the fuzz time plus 180, or 15 minutes with --long)
   --image <path>    boot this image instead of building one (run and test)
@@ -192,6 +197,9 @@ struct Options {
     fresh_stick: bool,
     /// Download and start Claude Code (milestone 8b, step 5e).
     claude_code: bool,
+    /// The screen card with its 3D part (milestone 9): QEMU hands Alaya's
+    /// drawing work to this machine's graphics card.
+    gpu3d: bool,
 }
 
 /// Bigger disks for a run with Claude Code (a 400 MB file).
@@ -223,6 +231,7 @@ fn main() -> ExitCode {
         display: None,
         fresh_stick: false,
         claude_code: false,
+        gpu3d: false,
     };
     let mut memory_set = false;
     let mut timeout_set = false;
@@ -261,6 +270,7 @@ fn main() -> ExitCode {
             }
             "--long" => opts.long = true,
             "--claude-code" => opts.claude_code = true,
+            "--gpu3d" => opts.gpu3d = true,
             "--plug" => {
                 opts.plug = Some(
                     value("--plug")
@@ -694,7 +704,8 @@ fn run_image(opts: &Options) -> Result<PathBuf, String> {
     if opts.image.is_some() || opts.fault.is_some() || opts.fuzz.is_some() || opts.long {
         return image_for(opts);
     }
-    build_image(opts.arch, opts.release, Some("desk"))
+    let words = if opts.gpu3d { "desk gpu3d" } else { "desk" };
+    build_image(opts.arch, opts.release, Some(words))
 }
 
 fn image_for(opts: &Options) -> Result<PathBuf, String> {
@@ -717,10 +728,19 @@ fn image_for(opts: &Options) -> Result<PathBuf, String> {
     if opts.claude_code {
         words.push("claude-code".to_string());
     }
+    if opts.gpu3d {
+        // As `run --gpu3d` boots: QEMU 8's OpenGL windows cannot give the
+        // scripted desktop checks their fixed 1280 by 800 screens (GTK
+        // fits each output to a 640 by 480 window; SDL stops when the
+        // second output is used), so the desktop is left at first setup,
+        // as for a person, and the 3D check follows.
+        words.push("desk".to_string());
+        words.push("gpu3d".to_string());
+    }
     if !words.is_empty() {
         if opts.image.is_some() {
             return Err(
-                "--fuzz, --long, --plug and --claude-code build their own image; leave out --image"
+                "--fuzz, --long, --plug, --claude-code and --gpu3d build their own image; leave out --image"
                     .into(),
             );
         }
@@ -774,6 +794,10 @@ fn ovmf() -> Result<PathBuf, String> {
 fn display_args(opts: &Options, serial: &str) -> Vec<String> {
     match (&opts.display, serial == "mon:stdio") {
         (Some(d), _) => vec!["-display".into(), d.clone()],
+        // The 3D card needs a display that can do OpenGL.
+        (None, true) if opts.gpu3d => vec!["-display".into(), "gtk,gl=on".into()],
+        // Tests too: QEMU 8's SDL window stops on the second screen.
+        (None, false) if opts.gpu3d => vec!["-display".into(), "gtk,gl=on".into()],
         (None, true) => vec![],
         (None, false) => vec!["-display".into(), "none".into()],
     }
@@ -808,6 +832,29 @@ const SEAT_DEVICES: [&str; 3] = [
     "virtio-tablet-pci,id=tablet0,disable-legacy=on,iommu_platform=on",
 ];
 
+/// The screen card with its 3D part (milestone 9, `--gpu3d`): the same
+/// card, but QEMU passes Alaya's drawing work to the host's graphics
+/// driver (virgl).
+const GPU3D_DEVICE: &str = "virtio-gpu-gl-pci,id=gpu0,disable-legacy=on,iommu_platform=on,xres=1280,yres=800,max_outputs=2";
+
+/// [`SEAT_DEVICES`] as `-device` arguments, with the 3D card if asked.
+fn seat_args(opts: &Options) -> Vec<&'static str> {
+    SEAT_DEVICES
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &d)| {
+            [
+                "-device",
+                if i == 0 && opts.gpu3d {
+                    GPU3D_DEVICE
+                } else {
+                    d
+                },
+            ]
+        })
+        .collect()
+}
+
 fn qemu(image: &Path, opts: &Options, serial: &str) -> Result<Command, String> {
     if opts.arch == Arch::Aarch64 {
         return qemu_arm(image, opts, serial);
@@ -840,7 +887,7 @@ fn qemu(image: &Path, opts: &Options, serial: &str) -> Result<Command, String> {
         "-device",
         "virtio-blk-pci,drive=disk0,disable-legacy=on,iommu_platform=on",
     ])
-    .args(SEAT_DEVICES.iter().flat_map(|d| ["-device", d]))
+    .args(seat_args(opts))
     .args(net_args())
     .args(stick_args(opts)?)
     .arg("-cdrom")
@@ -901,7 +948,7 @@ fn qemu_arm(image: &Path, opts: &Options, serial: &str) -> Result<Command, Strin
             "-device",
             "virtio-blk-pci,drive=disk0,disable-legacy=on,iommu_platform=on",
         ])
-        .args(SEAT_DEVICES.iter().flat_map(|d| ["-device", d]))
+        .args(seat_args(opts))
         .arg("-drive")
         .arg(format!(
             "file={},if=none,id=cd0,format=raw,readonly=on",
@@ -1024,7 +1071,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
     let mut deadline = Instant::now() + Duration::from_secs(opts.timeout);
     // ALAYA_NO_HOST_INPUT=1: type and click nothing, as on the phone; the
     // first program then sends the keys and mouse moves itself.
-    let no_input = env::var("ALAYA_NO_HOST_INPUT").is_ok_and(|v| v == "1");
+    // With --gpu3d the desktop is left to a person (the `desk` word), so
+    // nothing is typed or clicked for it.
+    let no_input = env::var("ALAYA_NO_HOST_INPUT").is_ok_and(|v| v == "1") || opts.gpu3d;
     let mut booted = false;
     // What each Linux test program printed in Alaya (decision 166).
     let mut linux_out: Vec<(String, String)> = Vec::new();
@@ -1064,7 +1113,23 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
                     fuzz_done = true;
                 }
                 // Milestone 6: look at the screen, then type and click.
-                if line.contains(PICTURE_SHOWN_MARKER) || line.contains(PICTURE_BACK_MARKER) {
+                if (line.contains(PICTURE_SHOWN_MARKER) || line.contains(PICTURE_BACK_MARKER))
+                    && opts.gpu3d
+                {
+                    // QEMU 8 cannot take a screenshot of a screen the 3D
+                    // card shows ("no surface"); the 2D runs check it.
+                    if qmp.is_none() {
+                        match Qmp::connect(&qmp_path) {
+                            Ok(q) => qmp = Some(q),
+                            Err(e) => break Err(format!("screen check: {e}")),
+                        }
+                    }
+                    pictures += 1;
+                    println!(
+                        "  * screenshot {pictures} skipped (QEMU cannot take one of the 3D card's screen)"
+                    );
+                } else if line.contains(PICTURE_SHOWN_MARKER) || line.contains(PICTURE_BACK_MARKER)
+                {
                     let q = match qmp.take() {
                         Some(q) => Ok(q),
                         None => Qmp::connect(&qmp_path),

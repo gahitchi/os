@@ -699,4 +699,8 @@ pub mod boot_flags {
     /// internet and starts it (milestone 8b, step 5e). Never in a
     /// published image.
     pub const CLAUDE_CODE: u64 = 1 << 4;
+    /// `gpu3d`: the machine has the screen card with its 3D part
+    /// (`cargo xtask test --gpu3d`); the 3D check must draw, not skip
+    /// (milestone 9).
+    pub const GPU3D: u64 = 1 << 5;
 }

@@ -401,6 +401,8 @@ extern "C" fn main(info: &'static BootInfo) -> ! {
         fuzz::run(info, u, slots.next, info.fuzz_seconds);
     }
 
+    m6::gpu3d(info, &mut pass);
+
     let (restarts, revoked) = alaya_sys::counters();
     say!("all {checks} checks passed ({restarts} restarted calls, {revoked} capabilities revoked)");
     alaya_sys::report(0);
