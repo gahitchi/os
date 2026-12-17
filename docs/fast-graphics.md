@@ -50,9 +50,15 @@ screen, start an invisible one first (`Xvfb :9 &` and `DISPLAY=:9`): Mesa
 then draws on the processor (llvmpipe), slowly but correctly. That is how
 GitHub's test machine runs the "3D screen card" job.
 
-QEMU 8 cannot take a screenshot of the screen its 3D card shows, so with
-`--gpu3d` the boot test skips the two screenshot comparisons (the normal
-runs still make them).
+`cargo xtask test --gpu3d` boots the way `cargo xtask run --gpu3d` does:
+the boot checks run up to the desktop's first setup, which is left to a
+person, and then the 3D check (60 checks). The scripted desktop checks need
+fixed 1280 by 800 screens and a second screen to plug in, and QEMU 8's
+OpenGL windows cannot give them that: GTK fits each output to a 640 by 480
+window, and SDL stops when the second output is used. They keep running
+with the normal card in every other test job. QEMU 8 also cannot take a
+screenshot of the screen its 3D card shows, so the two screenshot
+comparisons are skipped there too.
 
 ## What comes next
 

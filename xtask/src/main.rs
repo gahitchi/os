@@ -729,6 +729,12 @@ fn image_for(opts: &Options) -> Result<PathBuf, String> {
         words.push("claude-code".to_string());
     }
     if opts.gpu3d {
+        // As `run --gpu3d` boots: QEMU 8's OpenGL windows cannot give the
+        // scripted desktop checks their fixed 1280 by 800 screens (GTK
+        // fits each output to a 640 by 480 window; SDL stops when the
+        // second output is used), so the desktop is left at first setup,
+        // as for a person, and the 3D check follows.
+        words.push("desk".to_string());
         words.push("gpu3d".to_string());
     }
     if !words.is_empty() {
@@ -1065,7 +1071,9 @@ fn test(image: &Path, opts: &Options) -> Result<(), String> {
     let mut deadline = Instant::now() + Duration::from_secs(opts.timeout);
     // ALAYA_NO_HOST_INPUT=1: type and click nothing, as on the phone; the
     // first program then sends the keys and mouse moves itself.
-    let no_input = env::var("ALAYA_NO_HOST_INPUT").is_ok_and(|v| v == "1");
+    // With --gpu3d the desktop is left to a person (the `desk` word), so
+    // nothing is typed or clicked for it.
+    let no_input = env::var("ALAYA_NO_HOST_INPUT").is_ok_and(|v| v == "1") || opts.gpu3d;
     let mut booted = false;
     // What each Linux test program printed in Alaya (decision 166).
     let mut linux_out: Vec<(String, String)> = Vec::new();
