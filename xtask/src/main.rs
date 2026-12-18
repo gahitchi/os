@@ -1368,8 +1368,9 @@ const LINUX_OUT_MARKER: &str = "linux: ";
 /// (milestone 8b, step 4b) or to the fake internet of a trial (step 4e):
 /// not run here. Nor is `claude`: the program check 147 downloads from
 /// the test publisher (this machine's own `hello`, which init compares
-/// with `/bin/hello` in Alaya; step 5d).
-const ONLY_IN_ALAYA: [&str; 3] = ["net", "sends", "claude"];
+/// with `/bin/hello` in Alaya; step 5d). Nor is `gpu`: it draws on
+/// Alaya's screen card (step 9-2).
+const ONLY_IN_ALAYA: [&str; 4] = ["net", "sends", "claude", "gpu"];
 
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];

@@ -824,6 +824,8 @@ impl World {
             Node::Tty | Node::Null | Node::File { .. } | Node::Dir(_) | Node::Home { .. } => {
                 POLLIN | POLLOUT
             }
+            // No events to read yet: every request waits for the card.
+            Node::Gpu => POLLOUT,
             Node::PipeRead(id) => {
                 let (held, writers, _) = self.files.pipe_state(*id);
                 (if held > 0 { POLLIN } else { 0 }) | if writers == 0 { POLLHUP } else { 0 }
@@ -1102,6 +1104,10 @@ impl World {
                 return 0;
             }
             _ => {}
+        }
+        // The render node (milestone 9, step 2).
+        if matches!(self.files.open[&o].node, Node::Gpu) {
+            return self.gpu_ioctl(p, o, request & 0xffff_ffff, arg);
         }
         let (id, master) = match self.files.open[&o].node {
             Node::PtyMaster(id) => (id, true),

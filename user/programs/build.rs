@@ -132,8 +132,8 @@ fn shared_tests(cc: &str, arch: &str, linux: &Path, out: &Path, copies: &Path) {
 /// 2b): musl, which `cargo xtask` builds from source and names in
 /// `ALAYA_MUSL`. Without it (a plain `cargo clippy`), each program is an
 /// empty file, which the Linux world does not carry.
-const LIBC_TESTS: [&str; 8] = [
-    "libc", "pty", "ask", "net", "sends", "mem", "events", "bigfile",
+const LIBC_TESTS: [&str; 9] = [
+    "libc", "pty", "ask", "net", "sends", "mem", "events", "bigfile", "gpu",
 ];
 
 fn libc_tests(cc: &str, arch: &str, linux: &Path, out: &Path, copies: &Path) {

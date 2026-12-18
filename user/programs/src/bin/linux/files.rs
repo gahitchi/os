@@ -31,9 +31,9 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 15] = tests!(
+pub const TESTS: [Test; 16] = tests!(
     "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask",
-    "net", "sends", "mem", "events", "bigfile"
+    "net", "sends", "mem", "events", "bigfile", "gpu"
 );
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
@@ -183,6 +183,9 @@ pub enum Node {
     EventFd(u64),
     TimerFd(u64),
     Epoll(u64),
+    /// The render node, `/dev/dri/renderD128` (milestone 9, step 2): its
+    /// state is the world's, by open file (`gpu.rs`).
+    Gpu,
 }
 
 /// An open file, shared by the descriptors copied from one open (as
@@ -237,6 +240,9 @@ pub struct Files {
     pub closed_sockets: Vec<crate::net::Socket>,
     /// eventfd, timerfd and epoll files (milestone 8b, step 5b).
     pub events: crate::events::Events,
+    /// Render nodes whose last descriptor closed, for the world to end
+    /// their context on the card.
+    pub gpu_closed: Vec<u64>,
     next: u64,
 }
 
@@ -304,6 +310,10 @@ impl Files {
             }
             Node::Home { id, .. } => {
                 self.written.push(id);
+                return;
+            }
+            Node::Gpu => {
+                self.gpu_closed.push(o);
                 return;
             }
             Node::PipeRead(p) => (p, true),
@@ -539,6 +549,12 @@ impl World {
         if path == "/dev/ptmx" {
             return Ok(Node::PtyMaster(0));
         }
+        if path == "/dev/dri/renderD128" && self.has_gpu() {
+            return Ok(Node::Gpu);
+        }
+        if path == "/dev/dri" && self.has_gpu() {
+            return Ok(Node::Dir(String::from(path)));
+        }
         if let Some(n) = path.strip_prefix("/dev/pts/") {
             return self.pts(n).map(Node::PtySlave).ok_or(-e::ENOENT);
         }
@@ -657,7 +673,11 @@ impl World {
                     add(d, 2);
                 }
                 add("pts", 4);
+                if self.has_gpu() {
+                    add("dri", 4);
+                }
             }
+            "/dev/dri" => add("renderD128", 2),
             "/dev/pts" => {
                 for x in self.files.ptys.values().filter(|x| x.masters > 0) {
                     add(&alloc::format!("{}", x.index), 2);
@@ -825,6 +845,7 @@ impl World {
         let f = self.files.open.get_mut(&o).unwrap();
         match &f.node {
             Node::Tty | Node::Null => Ans::Now(0),
+            Node::Gpu => Ans::Now(-e::EINVAL),
             Node::Socket(_) | Node::EventFd(_) | Node::TimerFd(_) | Node::Epoll(_) => {
                 Ans::Now(-e::EBADF)
             }
@@ -963,6 +984,7 @@ impl World {
             | Node::EventFd(_)
             | Node::TimerFd(_)
             | Node::Epoll(_) => Ans::Now(-e::EBADF),
+            Node::Gpu => Ans::Now(-e::EINVAL),
             Node::Tty => {
                 self.printed(p, src);
                 Ans::Now(len as i64)
@@ -1244,6 +1266,7 @@ impl World {
             Node::Tty => (S_IFCHR | 0o620, 0, 1),
             Node::PtyMaster(_) | Node::PtySlave(_) => (S_IFCHR | 0o620, 0, 1),
             Node::Null => (S_IFCHR | 0o666, 0, 1),
+            Node::Gpu => (S_IFCHR | 0o666, 0, 1),
             Node::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
             Node::Home { id, .. } => (
                 S_IFREG | 0o644,
@@ -1476,6 +1499,7 @@ impl World {
             Node::File { path, .. } | Node::Home { path, .. } | Node::Dir(path) => path.clone(),
             Node::Tty => String::from("/dev/tty"),
             Node::Null => String::from("/dev/null"),
+            Node::Gpu => String::from("/dev/dri/renderD128"),
             Node::PtyMaster(_) => String::from("/dev/ptmx"),
             Node::PtySlave(id) => {
                 let index = self.files.ptys.get(id).map_or(*id, |x| u64::from(x.index));

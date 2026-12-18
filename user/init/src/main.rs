@@ -42,6 +42,7 @@ mod m8e;
 mod m8f;
 mod m8n;
 mod m8p;
+mod m9;
 
 alaya_sys::start_code!(main);
 
@@ -395,13 +396,14 @@ extern "C" fn main(info: &'static BootInfo) -> ! {
     slots.next = m4b::run(info, u, slots.next, &mut pass);
     slots.next = m4c::run(info, u, slots.next, &mut pass);
     slots.next = m5::run(info, u, slots.next, &mut pass);
-    let session = m6::run(info, u, slots.next, &mut pass);
+    let mut session = m6::run(info, u, slots.next, &mut pass);
     slots.next = session.s.k.next;
     if info.flags & boot_flags::FUZZ != 0 {
         fuzz::run(info, u, slots.next, info.fuzz_seconds);
     }
 
     m6::gpu3d(info, &mut pass);
+    m9::linux_3d(&mut session, info, &mut pass);
 
     let (restarts, revoked) = alaya_sys::counters();
     say!("all {checks} checks passed ({restarts} restarted calls, {revoked} capabilities revoked)");
