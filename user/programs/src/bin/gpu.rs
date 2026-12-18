@@ -22,7 +22,8 @@ use alaya_programs::seat::*;
 use alaya_programs::virtio::{D_NEXT, D_WRITE, Queue, Regs, r32, w8, w32, w64, why};
 use alaya_programs::{load, run, store};
 use alaya_sys::abi::{StartInfo, start};
-use alaya_sys::{rt, say};
+use alaya_sys::rt::{self, Mem};
+use alaya_sys::{Kind, Msg, MsgInfo, say};
 
 alaya_sys::entry!(main);
 
@@ -37,6 +38,8 @@ const RESOURCE_UNREF: u32 = 0x0102;
 const GET_CAPSET_INFO: u32 = 0x0108;
 const OK_NODATA: u32 = 0x1100;
 const OK_CAPSET_INFO: u32 = 0x1102;
+const GET_CAPSET: u32 = 0x0109;
+const OK_CAPSET: u32 = 0x1103;
 
 // The 3D part (milestone 9): a drawing context on the card, pictures it
 // draws into, and lists of drawing commands (virgl's command stream).
@@ -45,6 +48,7 @@ const CTX_DESTROY: u32 = 0x0201;
 const CTX_ATTACH_RESOURCE: u32 = 0x0202;
 const CTX_DETACH_RESOURCE: u32 = 0x0203;
 const RESOURCE_CREATE_3D: u32 = 0x0204;
+const TRANSFER_TO_HOST_3D: u32 = 0x0205;
 const TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 const SUBMIT_3D: u32 = 0x0207;
 /// Features: the card has a 3D part (virgl), and contexts of other kinds.
@@ -109,6 +113,10 @@ struct Gpu {
     later: u64,
     /// Features the card and the driver agreed on.
     features: u64,
+    /// The last fence number used (each fenced command takes the next).
+    fence: u64,
+    /// The 3D window (step 9-2): clients' contexts and pictures.
+    w3d: Window3d,
 }
 
 impl Gpu {
@@ -124,14 +132,32 @@ impl Gpu {
     /// Send the command of `len` bytes and wait for an answer of up to
     /// `resp` bytes; returns the answer type.
     fn send(&mut self, len: u32, resp: u32) -> u32 {
+        self.send_parts(&[(IOVA_CMD, len)], (IOVA_RESP, resp));
+        r32(RESP)
+    }
+
+    /// Mark the command in the header page as fenced: the card answers
+    /// only when its work is done.
+    fn fenced(&mut self) {
+        self.fence += 1;
+        w32(CMD + 4, FLAG_FENCE);
+        w64(CMD + 8, self.fence);
+    }
+
+    /// Send a command made of `out` (device addresses and lengths, read
+    /// by the card in order) and wait for its answer, written at `resp`.
+    fn send_parts(&mut self, out: &[(u64, u32)], resp: (u64, u32)) {
         let q = self.q.as_mut().expect("no queue");
-        q.desc(0, IOVA_CMD, len, D_NEXT, 1);
-        q.desc(1, IOVA_RESP, resp, D_WRITE, 0);
+        for (i, &(addr, len)) in out.iter().enumerate() {
+            let i = i as u16;
+            q.desc(i, addr, len, D_NEXT, i + 1);
+        }
+        q.desc(out.len() as u16, resp.0, resp.1, D_WRITE, 0);
         q.offer(0);
         q.kick();
         loop {
             if q.take_used().is_some() {
-                return r32(RESP);
+                return;
             }
             let bits = alaya_sys::wait(self.ntfn).unwrap_or(0);
             if bits & CRASH_BIT != 0 {
@@ -480,8 +506,7 @@ impl Gpu {
 
         // Copy the picture back; the card answers when the drawing is done.
         let b = Self::header(TRANSFER_FROM_HOST_3D);
-        w32(CMD + 4, FLAG_FENCE);
-        w64(CMD + 8, 1);
+        self.fenced();
         w32(CMD + 16, CTX);
         for (i, v) in [0, 0, 0, TEST_SIZE, TEST_SIZE, 1].into_iter().enumerate() {
             w32(b + i as u64 * 4, v);
@@ -508,6 +533,327 @@ impl Gpu {
             self.flush(x as u32, y as u32, w as u32, h as u32)?;
         }
         Ok(())
+    }
+}
+
+/// Contexts and pictures on the card, for all clients together.
+const CTX_SLOTS: usize = 32;
+const RES_SLOTS: usize = 512;
+/// A client's contexts are the card's `CTX_BASE + slot`, its pictures
+/// `RES_BASE + slot` (the boot check uses 1 and 2).
+const CTX_BASE: u32 = 0x100;
+const RES_BASE: u32 = 0x1000;
+/// Commands one submission may hold (1 MiB).
+const MAX_SUBMIT: u64 = 1 << 20;
+
+/// The 3D window's records (step 9-2, decision 202): which client and
+/// which of its contexts each card context is, and which context each
+/// picture belongs to.
+struct Window3d {
+    /// (client's badge, its context number); number 0 = free.
+    ctx: [(u64, u64); CTX_SLOTS],
+    /// The context slot + 1 a picture belongs to; 0 = free.
+    res: [u16; RES_SLOTS],
+}
+
+impl Window3d {
+    const fn new() -> Window3d {
+        Window3d {
+            ctx: [(0, 0); CTX_SLOTS],
+            res: [0; RES_SLOTS],
+        }
+    }
+
+    fn find_ctx(&self, badge: u64, n: u64) -> Option<usize> {
+        if n == 0 {
+            return None;
+        }
+        self.ctx.iter().position(|&c| c == (badge, n))
+    }
+
+    /// The slot of picture `id` if it belongs to context slot `c`.
+    fn own_res(&self, c: usize, id: u64) -> Option<usize> {
+        let i = id.checked_sub(u64::from(RES_BASE))? as usize;
+        (i < RES_SLOTS && usize::from(self.res[i]) == c + 1).then_some(i)
+    }
+}
+
+/// Whether `off`, `len` lie inside the 3D memory.
+fn in_pool(off: u64, len: u64) -> bool {
+    off.checked_add(len)
+        .is_some_and(|end| end <= g3d::POOL_BYTES)
+}
+
+type Answer = (u64, [u64; 6]);
+
+const fn ok(words: [u64; 6]) -> Answer {
+    (g3d::OK, words)
+}
+
+const fn no(why: u64) -> Answer {
+    (why, [0; 6])
+}
+
+impl Gpu {
+    /// A client's 3D call (step 9-2): do it on the card and answer.
+    fn serve_3d(&mut self, badge: u64, label: u64, w: [u64; 6]) -> Answer {
+        if self.features & F_VIRGL == 0 || load(&self.page.gpu3d) != gpu3d::DRAWS {
+            return no(g3d::NONE);
+        }
+        match label {
+            g3d::OPEN => {
+                for c in 0..CTX_SLOTS {
+                    if self.w3d.ctx[c].0 == badge && self.w3d.ctx[c].1 != 0 {
+                        self.ctx_end(c);
+                    }
+                }
+                ok([
+                    load(&self.page.gpu3d_kinds),
+                    u64::from(self.features & F_CONTEXT_INIT != 0),
+                    g3d::POOL_BYTES,
+                    0,
+                    0,
+                    0,
+                ])
+            }
+            g3d::CAPSET => self.capset(w),
+            g3d::CTX_NEW => self.ctx_new(badge, w[0], w[1]),
+            g3d::CTX_END => match self.w3d.find_ctx(badge, w[0]) {
+                Some(c) => {
+                    self.ctx_end(c);
+                    ok([0; 6])
+                }
+                None => no(g3d::BAD),
+            },
+            g3d::RES_NEW => match self.w3d.find_ctx(badge, w[0]) {
+                Some(c) => self.res_new(c, w),
+                None => no(g3d::BAD),
+            },
+            g3d::RES_END => {
+                let Some(c) = self.w3d.find_ctx(badge, w[0]) else {
+                    return no(g3d::BAD);
+                };
+                match self.w3d.own_res(c, w[1]) {
+                    Some(i) => {
+                        self.res_end(c, i);
+                        ok([0; 6])
+                    }
+                    None => no(g3d::BAD),
+                }
+            }
+            g3d::SUBMIT => match self.w3d.find_ctx(badge, w[0]) {
+                Some(c) => self.submit(c, w[1], w[2]),
+                None => no(g3d::BAD),
+            },
+            g3d::TRANSFER => match self.w3d.find_ctx(badge, w[0] & 0xff) {
+                Some(c) => self.transfer(c, w),
+                None => no(g3d::BAD),
+            },
+            _ => no(g3d::BAD),
+        }
+    }
+
+    /// The answer of a command just sent: OK, or the card's no.
+    fn answered(&self, kind: u32) -> Answer {
+        match r32(RESP) {
+            OK_NODATA => ok([0; 6]),
+            a => (g3d::CARD, [u64::from(a), u64::from(kind), 0, 0, 0, 0]),
+        }
+    }
+
+    fn capset(&mut self, w: [u64; 6]) -> Answer {
+        let (id, version, off, max) = (w[0], w[1], w[2], w[3]);
+        if !in_pool(off, max) || id == 0 || id > 63 {
+            return no(g3d::BAD);
+        }
+        // Its size, from the card's list of kinds.
+        let count = if self.regs.device != 0 {
+            r32(self.regs.device + 12).min(16)
+        } else {
+            0
+        };
+        let mut size = None;
+        for i in 0..count {
+            let b = Self::header(GET_CAPSET_INFO);
+            w32(b, i);
+            if self.send(24 + 8, 24 + 16) == OK_CAPSET_INFO && u64::from(r32(RESP + 24)) == id {
+                size = Some(u64::from(r32(RESP + 32)));
+            }
+        }
+        let Some(size) = size else {
+            return no(g3d::BAD);
+        };
+        if 24 + size > max {
+            return no(g3d::BAD);
+        }
+        let b = Self::header(GET_CAPSET);
+        w32(b, id as u32);
+        w32(b + 4, version as u32);
+        let at = g3d::DRIVER_POOL + off;
+        w32(at, 0);
+        self.send_parts(
+            &[(IOVA_CMD, 24 + 8)],
+            (g3d::IOVA_POOL + off, (24 + size) as u32),
+        );
+        match r32(at) {
+            OK_CAPSET => ok([size, 0, 0, 0, 0, 0]),
+            a => (g3d::CARD, [u64::from(a), u64::from(GET_CAPSET), 0, 0, 0, 0]),
+        }
+    }
+
+    fn ctx_new(&mut self, badge: u64, n: u64, kind: u64) -> Answer {
+        if n == 0 || n > g3d::MAX_CONTEXTS || self.w3d.find_ctx(badge, n).is_some() {
+            return no(g3d::BAD);
+        }
+        if kind > 63 || (kind != 0 && self.features & F_CONTEXT_INIT == 0) {
+            return no(g3d::BAD);
+        }
+        let Some(c) = self.w3d.ctx.iter().position(|x| x.1 == 0) else {
+            return no(g3d::FULL);
+        };
+        let name = b"linux";
+        let b = Self::header(CTX_CREATE);
+        w32(CMD + 16, CTX_BASE + c as u32);
+        w32(b, name.len() as u32);
+        w32(b + 4, kind as u32);
+        for (i, &ch) in name.iter().enumerate() {
+            w8(b + 8 + i as u64, ch);
+        }
+        self.send(24 + 8 + 64, 24);
+        let a = self.answered(CTX_CREATE);
+        if a.0 == g3d::OK {
+            self.w3d.ctx[c] = (badge, n);
+        }
+        a
+    }
+
+    /// End context slot `c` and its pictures; the card's answers do not
+    /// matter.
+    fn ctx_end(&mut self, c: usize) {
+        for i in 0..RES_SLOTS {
+            if usize::from(self.w3d.res[i]) == c + 1 {
+                self.res_end(c, i);
+            }
+        }
+        Self::header(CTX_DESTROY);
+        w32(CMD + 16, CTX_BASE + c as u32);
+        self.send(24, 24);
+        self.w3d.ctx[c] = (0, 0);
+    }
+
+    fn res_end(&mut self, c: usize, i: usize) {
+        let id = RES_BASE + i as u32;
+        let b = Self::header(CTX_DETACH_RESOURCE);
+        w32(CMD + 16, CTX_BASE + c as u32);
+        w32(b, id);
+        self.send(24 + 8, 24);
+        let b = Self::header(RESOURCE_UNREF);
+        w32(b, id);
+        self.send(24 + 8, 24);
+        self.w3d.res[i] = 0;
+    }
+
+    fn res_new(&mut self, c: usize, w: [u64; 6]) -> Answer {
+        let lo = |x: u64| x as u32;
+        let hi = |x: u64| (x >> 32) as u32;
+        let first = (w[5] >> 16) & 0xff_ffff;
+        let pages = w[5] >> 40;
+        if pages == 0 || !in_pool(first * 4096, pages * 4096) {
+            return no(g3d::BAD);
+        }
+        let Some(i) = self.w3d.res.iter().position(|&r| r == 0) else {
+            return no(g3d::FULL);
+        };
+        let id = RES_BASE + i as u32;
+        let b = Self::header(RESOURCE_CREATE_3D);
+        for (k, v) in [
+            id,
+            lo(w[1]),                    // target
+            hi(w[1]),                    // format
+            lo(w[2]),                    // bind
+            lo(w[3]),                    // width
+            hi(w[3]),                    // height
+            lo(w[4]),                    // depth
+            hi(w[4]),                    // layers
+            (w[5] & 0xff) as u32,        // last mipmap level
+            ((w[5] >> 8) & 0xff) as u32, // samples
+            hi(w[2]),                    // flags
+            0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w32(b + k as u64 * 4, v);
+        }
+        self.send(24 + 48, 24);
+        let a = self.answered(RESOURCE_CREATE_3D);
+        if a.0 != g3d::OK {
+            return a;
+        }
+        // From here on it is the context's, so a failure below removes it.
+        self.w3d.res[i] = c as u16 + 1;
+        let b = Self::header(ATTACH_BACKING);
+        w32(b, id);
+        w32(b + 4, 1);
+        w64(b + 8, g3d::IOVA_POOL + first * 4096);
+        w32(b + 16, (pages * 4096) as u32);
+        self.send(24 + 8 + 16, 24);
+        let a = self.answered(ATTACH_BACKING);
+        if a.0 != g3d::OK {
+            self.res_end(c, i);
+            return a;
+        }
+        let b = Self::header(CTX_ATTACH_RESOURCE);
+        w32(CMD + 16, CTX_BASE + c as u32);
+        w32(b, id);
+        self.send(24 + 8, 24);
+        let a = self.answered(CTX_ATTACH_RESOURCE);
+        if a.0 != g3d::OK {
+            self.res_end(c, i);
+            return a;
+        }
+        ok([u64::from(id), 0, 0, 0, 0, 0])
+    }
+
+    fn submit(&mut self, c: usize, off: u64, len: u64) -> Answer {
+        if len == 0 || len > MAX_SUBMIT || !len.is_multiple_of(4) || !in_pool(off, len) {
+            return no(g3d::BAD);
+        }
+        let b = Self::header(SUBMIT_3D);
+        self.fenced();
+        w32(CMD + 16, CTX_BASE + c as u32);
+        w32(b, len as u32);
+        self.send_parts(
+            &[(IOVA_CMD, 24 + 8), (g3d::IOVA_POOL + off, len as u32)],
+            (IOVA_RESP, 24),
+        );
+        self.answered(SUBMIT_3D)
+    }
+
+    fn transfer(&mut self, c: usize, w: [u64; 6]) -> Answer {
+        let Some(i) = self.w3d.own_res(c, w[0] >> 32) else {
+            return no(g3d::BAD);
+        };
+        let to_card = (w[0] >> 8) & 0xff != 0;
+        let kind = if to_card {
+            TRANSFER_TO_HOST_3D
+        } else {
+            TRANSFER_FROM_HOST_3D
+        };
+        let b = Self::header(kind);
+        self.fenced();
+        w32(CMD + 16, CTX_BASE + c as u32);
+        for (k, v) in [w[1], w[2], w[3]].into_iter().enumerate() {
+            w32(b + k as u64 * 8, v as u32);
+            w32(b + k as u64 * 8 + 4, (v >> 32) as u32);
+        }
+        w64(b + 24, w[4]);
+        w32(b + 32, RES_BASE + i as u32);
+        w32(b + 36, ((w[0] >> 16) & 0xffff) as u32);
+        w32(b + 40, w[5] as u32);
+        w32(b + 44, (w[5] >> 32) as u32);
+        self.send(24 + 48, 24);
+        self.answered(kind)
     }
 }
 
@@ -548,6 +894,8 @@ fn main(info: &'static StartInfo) -> ! {
         outs: Outs::default(),
         later: 0,
         features: 0,
+        fence: 0,
+        w3d: Window3d::new(),
     };
     if let Err(e) = gpu.start() {
         fail(page, e);
@@ -565,6 +913,17 @@ fn main(info: &'static StartInfo) -> ! {
     store(&page.state, run::RUNNING);
     say!("the screen is {} by {} pixels", gpu.width, gpu.height);
     let client = g + G_CLIENT;
+    // The 3D window (step 9-2): its endpoint, if the client gave one;
+    // the driver's notification then comes in through it too.
+    let ep3d = g + g3d::G_3D;
+    let mut mem = Mem::new(info);
+    let reply = if alaya_sys::inspect(mem.at(ep3d)).is_ok_and(|i| i.is(Kind::Endpoint))
+        && alaya_sys::thread_bind(start::THREAD, ntfn).is_ok()
+    {
+        mem.make(Kind::Reply, 0).ok()
+    } else {
+        None
+    };
     let _ = alaya_sys::signal(client, SHOWN_BIT);
     loop {
         let posted = load(&page.posted);
@@ -580,6 +939,18 @@ fn main(info: &'static StartInfo) -> ! {
         }
         let bits = if gpu.later != 0 {
             core::mem::take(&mut gpu.later)
+        } else if let Some(reply) = reply {
+            // The 3D window's calls come in between (step 9-2), each
+            // answered when the card is done.
+            match alaya_sys::recv(ep3d, reply) {
+                Ok(m) if m.info.has(MsgInfo::SIGNAL) => m.badge,
+                Ok(m) => {
+                    let (label, words) = gpu.serve_3d(m.badge, m.label(), m.words);
+                    let _ = alaya_sys::reply(reply, &Msg::new(label, &words));
+                    continue;
+                }
+                Err(_) => 0,
+            }
         } else {
             alaya_sys::wait(ntfn).unwrap_or(0)
         };

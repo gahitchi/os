@@ -14,7 +14,7 @@
 //! a few seconds and says it was skipped.
 
 use alaya_programs::driver::{self as d, ARG_BDF, ARG_DEV_CODES, ARG_DEV_PAGES};
-use alaya_programs::seat::{self, InputPage, ScreenPage, ev, kind, pack, unpack};
+use alaya_programs::seat::{self, InputPage, ScreenPage, ev, g3d, kind, pack, unpack};
 use alaya_programs::{load, run, store};
 use alaya_sys::abi::{BootInfo, FAULT_LABEL, boot_flags, iomap, map};
 use alaya_sys::program::{self, Parent, Program, Slots, Spec};
@@ -69,6 +69,10 @@ pub(crate) struct Dev {
     slots: u64,
     prog: Option<Program>,
     image: &'static str,
+    /// The screen driver's 3D window (step 9-2): its endpoint and the
+    /// 3D memory (0 for other drivers).
+    pub(crate) ep3d: u64,
+    pub(crate) pool: [u64; g3d::POOL_PAGES as usize],
 }
 
 pub(crate) struct Seat<'a> {
@@ -84,6 +88,10 @@ pub(crate) struct Seat<'a> {
 
 /// Where the screen driver's shared page is in init, for [`gpu3d`].
 static SCREEN_VA: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The Linux world's 3D window handles, made once ([`Seat::linux_3d`]).
+static LINUX_3D: [core::sync::atomic::AtomicU64; 1 + g3d::POOL_PAGES as usize] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 1 + g3d::POOL_PAGES as usize];
 
 /// The screen card's 3D part (milestone 9): the screen driver asked the
 /// card to fill a picture with a colour and read it back when it first
@@ -119,6 +127,13 @@ pub fn gpu3d(info: &BootInfo, pass: &mut dyn FnMut(&str)) {
     }
 }
 
+/// The screen driver's shared page, if the desktop checks ran.
+pub(crate) fn the_screen_page() -> Option<&'static ScreenPage> {
+    let va = SCREEN_VA.load(core::sync::atomic::Ordering::Relaxed);
+    // SAFETY: the shared page is mapped at `va` for good.
+    (va != 0).then(|| unsafe { &*(va as *const ScreenPage) })
+}
+
 pub(crate) fn screen_page(d: &Dev) -> &'static ScreenPage {
     // SAFETY: the shared page is mapped at `shared_va` for good.
     unsafe { &*(d.shared_va as *const ScreenPage) }
@@ -140,6 +155,39 @@ impl Seat<'_> {
         store(&page.pretend_size, w << 32 | h);
         store(&page.pretend, mask);
         alaya_sys::signal(d.ntfn, seat::PLUG_BIT).is_ok()
+    }
+
+    /// The Linux world's way to the card's 3D part (milestone 9, step 2):
+    /// the 3D window's endpoint with the world's badge, and copies of the
+    /// 3D memory's pages to map. None when the card does not draw.
+    pub(crate) fn linux_3d(&mut self) -> Option<(u64, [u64; g3d::POOL_PAGES as usize])> {
+        let d = self
+            .dev
+            .iter()
+            .flatten()
+            .find(|d| d.image == "gpu")
+            .copied()?;
+        if d.ep3d == 0 || load(&screen_page(&d).gpu3d) != seat::gpu3d::DRAWS {
+            return None;
+        }
+        use core::sync::atomic::Ordering::Relaxed;
+        // Made once: the world started again gets the same.
+        if LINUX_3D[0].load(Relaxed) == 0 {
+            let k = &mut self.k;
+            let ep = k.slot();
+            alaya_sys::mint(k.at(ep), k.at(d.ep3d), rights::ALL, g3d::BADGE_LINUX).unwrap();
+            for (c, &p) in LINUX_3D[1..].iter().zip(&d.pool) {
+                let h = k.slot();
+                alaya_sys::copy(k.at(h), k.at(p), rights::ALL).unwrap();
+                c.store(h, Relaxed);
+            }
+            LINUX_3D[0].store(ep, Relaxed);
+        }
+        let mut pages = [0; g3d::POOL_PAGES as usize];
+        for (c, h) in pages.iter_mut().zip(&LINUX_3D[1..]) {
+            *c = h.load(Relaxed);
+        }
+        Some((LINUX_3D[0].load(Relaxed), pages))
     }
 
     /// The screens the driver shows now, and its count of changes.
@@ -228,6 +276,22 @@ impl Seat<'_> {
                 .unwrap();
             }
         }
+        // The 3D window (milestone 9, step 2): an endpoint for its
+        // clients' calls, and the 3D memory the card reaches, which the
+        // driver and its client (the Linux world) both map. Kept across
+        // restarts of the driver, as the screen memory is.
+        let mut pool = [0; g3d::POOL_PAGES as usize];
+        let mut ep3d = 0;
+        if image == "gpu" {
+            ep3d = k.make(Kind::Endpoint, 0);
+            for (i, p) in pool.iter_mut().enumerate() {
+                *p = k.make(Kind::Page, 21);
+                let c = k.slot();
+                alaya_sys::copy(k.at(c), k.at(*p), rights::ALL).unwrap();
+                alaya_sys::page_iomap(c, io, g3d::IOVA_POOL + i as u64 * (2 << 20), iomap::WRITE)
+                    .unwrap();
+            }
+        }
         let ntfn = k.make(Kind::Notification, 0);
         let fault = k.slot();
         alaya_sys::mint(k.at(fault), k.at(self.fault_ep), rights::ALL, n as u64 + 1).unwrap();
@@ -250,6 +314,8 @@ impl Seat<'_> {
             slots,
             prog: None,
             image,
+            ep3d,
+            pool,
         });
     }
 
@@ -262,7 +328,7 @@ impl Seat<'_> {
         for i in x.slots..x.slots + SPAN {
             let _ = alaya_sys::delete(k.at(i));
         }
-        let mut shared = [(0u64, 0u64, 0u64); 20];
+        let mut shared = [(0u64, 0u64, 0u64); 24];
         let fixed = [
             (x.shared, d::JOB_PAGE),
             (x.ring, d::RING_PAGE),
@@ -284,6 +350,13 @@ impl Seat<'_> {
             args[ARG_DEV_CODES + i] = code;
         }
         args[seat::ARG_SCREEN_PAGES] = self.screen_pages;
+        if x.ep3d != 0 {
+            for (i, &p) in x.pool.iter().enumerate() {
+                shared[ns] = (p, g3d::DRIVER_POOL + i as u64 * (2 << 20), map::WRITE);
+                ns += 1;
+            }
+        }
+        let given = [x.ntfn, self.client, x.irq, x.ep3d];
         let sc = k.make(Kind::SchedContext, 8);
         alaya_sys::sc_configure(
             info.sched_control,
@@ -315,7 +388,7 @@ impl Seat<'_> {
                 sc,
                 clock_sc: 0,
                 fault: x.fault,
-                given: &[x.ntfn, self.client, x.irq],
+                given: &given[..if x.ep3d != 0 { 4 } else { 3 }],
                 shared: &shared[..ns],
                 args: &args,
                 clock_hz: info.clock_hz,

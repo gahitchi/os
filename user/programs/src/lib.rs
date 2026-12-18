@@ -1052,6 +1052,83 @@ pub mod seat {
         }
     }
 
+    /// The 3D window (milestone 9, step 2; decision 202): how a client
+    /// (the Linux world's render node) asks the screen driver for 3D work
+    /// on the card.
+    ///
+    /// The client calls the driver's endpoint ([`G_3D`]); every call is
+    /// answered at once, when the card is done. Drawing commands, the
+    /// card's descriptions of itself and the pictures' memory are all in
+    /// the 3D memory: [`POOL_PAGES`] big pages the client maps and the
+    /// card reaches at [`IOVA_POOL`]. The driver checks every offset
+    /// against it, so a client can point the card at nothing else.
+    ///
+    /// Each client names its own contexts (1 to [`MAX_CONTEXTS`]); the
+    /// driver keeps them apart on the card, and lets a context reach only
+    /// the pictures made for it.
+    pub mod g3d {
+        /// Given to the screen driver after its first three handles.
+        pub const G_3D: u64 = 3;
+        /// The 3D memory: 2 MiB pages, as the card sees them.
+        pub const POOL_PAGES: u64 = 4;
+        pub const POOL_BYTES: u64 = POOL_PAGES << 21;
+        pub const IOVA_POOL: u64 = 0x4800_0000;
+        /// Where the screen driver sees the 3D memory.
+        pub const DRIVER_POOL: u64 = 0x5400_0000_0000;
+        /// Contexts one client may have at once.
+        pub const MAX_CONTEXTS: u64 = 31;
+        /// The Linux world's badge on the endpoint.
+        pub const BADGE_LINUX: u64 = 1;
+
+        /// Calls (labels). Answers: label [`OK`] or why not, and words.
+        ///
+        /// What the card offers: [`OK`] words = kinds of 3D work (bits,
+        /// [`super::gpu3d::VIRGL`]...), 1 if it has contexts of other
+        /// kinds, the 3D memory's size. A client calls it first; the
+        /// driver forgets anything the client made before (a client
+        /// started again).
+        pub const OPEN: u64 = 1;
+        /// The card's description of kind word 0, version word 1, into
+        /// the 3D memory at word 2 (at most word 3 bytes, the card's
+        /// 24-byte answer header first, then the description): [`OK`]
+        /// words = the description's size.
+        pub const CAPSET: u64 = 2;
+        /// Make context word 0 for work of kind word 1 (0: the card's
+        /// first kind).
+        pub const CTX_NEW: u64 = 3;
+        /// End context word 0, and every picture made for it.
+        pub const CTX_END: u64 = 4;
+        /// Make a picture for context word 0: word 1 = target | format
+        /// << 32, word 2 = bind | flags << 32, word 3 = width | height
+        /// << 32, word 4 = depth | layers << 32, word 5 = last mipmap
+        /// level | samples << 8 | first page of its memory << 16 | pages
+        /// << 40 (4 KiB pages of the 3D memory). [`OK`] words = the
+        /// picture's number on the card.
+        pub const RES_NEW: u64 = 5;
+        /// Remove picture word 1 of context word 0.
+        pub const RES_END: u64 = 6;
+        /// Context word 0 runs the drawing commands in the 3D memory at
+        /// word 1, word 2 bytes long.
+        pub const SUBMIT: u64 = 7;
+        /// Copy between a picture and its memory: word 0 = context | to
+        /// card << 8 | mipmap level << 16 | picture << 32, word 1 = x | y
+        /// << 32, word 2 = z | width << 32, word 3 = height | depth <<
+        /// 32, word 4 = offset in its memory, word 5 = bytes per row |
+        /// bytes per layer << 32.
+        pub const TRANSFER: u64 = 8;
+
+        pub const OK: u64 = 0;
+        /// A request that names what is not the client's, or is out of
+        /// bounds.
+        pub const BAD: u64 = 1;
+        /// The card said no: word 0 = its answer.
+        pub const CARD: u64 = 2;
+        /// The card has no 3D part.
+        pub const NONE: u64 = 3;
+        /// No room for another context or picture.
+        pub const FULL: u64 = 4;
+    }
+
     /// Kinds of input device, as the driver finds out from its name.
     pub mod kind {
         pub const UNKNOWN: u64 = 0;
@@ -1759,6 +1836,11 @@ pub mod linux {
     /// After them: its channel to the network ([`super::net`]), with its
     /// transfer pages at [`super::net::CLIENT_XFER`].
     pub const G_NET: u64 = G_SCS + SCS;
+    /// Then its way to the screen card's 3D part (milestone 9, step 2;
+    /// [`super::seat::g3d`]), with the 3D memory mapped at [`GPU_POOL`];
+    /// nothing when the card has none.
+    pub const G_GPU: u64 = G_NET + 1;
+    pub const GPU_POOL: u64 = 0x6600_0000_0000;
     /// Run a Linux test program: word 0 = which ([`HELLO`]...). The answer
     /// comes when it ends: [`DONE`], words = exit code (128 + 11 after a
     /// crash), bytes printed, a hash of them (FNV-1a), requests made,
@@ -1835,6 +1917,11 @@ pub mod linux {
     pub const EVENTS: u64 = 13;
     /// Files bigger than the world holds at once (milestone 8b, step 5c).
     pub const BIGFILE: u64 = 14;
+    /// Draws on the screen card through Linux's render node,
+    /// `/dev/dri/renderD128` (milestone 9, step 2): exit 0 when the card
+    /// drew and a second program could not draw into its picture, 2 when
+    /// there is no render node (the card has no 3D part).
+    pub const GPU: u64 = 15;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

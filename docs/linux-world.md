@@ -71,6 +71,8 @@ whichever of its processes printed it.
 - `/proc/self` and `/proc/<pid>`: `stat`, `status`, `cmdline`, `comm` and
   `exe` (a link to its program file), as Linux writes them.
 - `/dev/null` and `/dev/tty`.
+- `/dev/dri/renderD128`, the render node, when the screen card can draw in
+  3D (milestone 9, step 2; see [fast-graphics.md](fast-graphics.md)).
 
 Linux home, a folder in the person's documents with history and undo,
 comes next.

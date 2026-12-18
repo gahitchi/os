@@ -198,6 +198,7 @@ impl World {
                     }
                     self.set_lazy(p, a[0], end, |_| None, None);
                     self.area_remove(p, a[0], end);
+                    self.gpu_unmapped(p, a[0], end);
                     0
                 }
             }
@@ -458,7 +459,13 @@ impl World {
         if len == 0 || len > LIMIT || !off.is_multiple_of(PAGE) {
             return -e::EINVAL;
         }
-        let file = if flags & MAP_ANONYMOUS == 0 {
+        // A render node's buffer object (milestone 9, step 2).
+        let gpu = if flags & MAP_ANONYMOUS == 0 {
+            self.gpu_ofd(p, fd)
+        } else {
+            None
+        };
+        let file = if flags & MAP_ANONYMOUS == 0 && gpu.is_none() {
             match self.file_of(p, fd) {
                 Ok(f) => Some(f),
                 Err(x) => return x,
@@ -495,8 +502,23 @@ impl World {
             return -e::ENOMEM;
         }
         self.area_remove(p, base, base + len);
+        self.gpu_unmapped(p, base, base + len);
         self.proc_mut(p).areas.insert(base, base + len);
         let f = page_flags(prot);
+        if let Some(o) = gpu {
+            self.set_lazy(p, base, base + len, |_| None, None);
+            let mut page = base;
+            while page < base + len {
+                if self.fresh_page(p, page, f).is_err() {
+                    return -e::ENOMEM;
+                }
+                page += PAGE;
+            }
+            return match self.gpu_map(p, o, base, len, off) {
+                Ok(()) => base as i64,
+                Err(x) => x,
+            };
+        }
         if file.is_none() {
             // Fresh memory gets its pages when first touched (milestone
             // 8b, step 5a): a program may reserve far more than it uses.

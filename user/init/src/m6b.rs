@@ -465,7 +465,7 @@ impl<'a> Session<'a> {
         };
         // The Linux world also gets its endpoint and a scheduling context
         // for each Linux program it may run at once (milestone 8b).
-        let mut given = [0; 5 + lx::SCS as usize];
+        let mut given = [0; 6 + lx::SCS as usize];
         given[..3].copy_from_slice(&[a.desktop, a.ntfn, program::NOTHING]);
         let mut n_given = 3;
         if r == role::LINUX {
@@ -479,6 +479,14 @@ impl<'a> Session<'a> {
                 for (i, &p) in pages.iter().enumerate() {
                     let at = alaya_programs::net::CLIENT_XFER + i as u64 * 4096;
                     shared.push((p, at, map::WRITE));
+                }
+            }
+            // Its way to the card's 3D part (milestone 9, step 2).
+            given[lx::G_GPU as usize] = program::NOTHING;
+            if let Some((ep, pages)) = self.s.linux_3d() {
+                given[lx::G_GPU as usize] = ep;
+                for (i, &p) in pages.iter().enumerate() {
+                    shared.push((p, lx::GPU_POOL + i as u64 * (2 << 20), map::WRITE));
                 }
             }
             n_given = given.len();

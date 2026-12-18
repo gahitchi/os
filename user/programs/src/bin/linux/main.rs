@@ -32,6 +32,7 @@ extern crate alloc;
 mod calls;
 mod events;
 mod files;
+mod gpu;
 mod guard;
 mod home;
 mod install;
@@ -383,6 +384,8 @@ pub struct World {
     home: Option<home::Home>,
     /// Its channel to Alaya's network (milestone 8b, step 4b).
     net: Option<net::Net>,
+    /// Its way to the screen card's 3D part (milestone 9, step 2).
+    gpu: Option<gpu::Gpu>,
     /// The time of day the network gave: (ms since 1970, at ms since
     /// boot, asked at ms since boot).
     realtime: Option<(u64, u64, u64)>,
@@ -933,6 +936,7 @@ impl World {
 
     /// Take back everything process `p`'s memory held: one revoke.
     fn drop_memory(&mut self, p: usize) {
+        self.gpu_unmapped(p, 0, LIMIT);
         let pr = self.proc_mut(p);
         let ut = core::mem::take(&mut pr.ut);
         if ut == 0 {
@@ -1669,6 +1673,7 @@ impl World {
             self.hang_up();
             self.write_back();
             self.close_sockets();
+            self.gpu_closed();
             let mut moved = false;
             for t in 0..TASKS {
                 let Some(task) = self.tasks[t].as_ref() else {
@@ -1771,6 +1776,7 @@ fn main(info: &'static StartInfo) -> ! {
         windows: window::Windows::default(),
         home: None,
         net: None,
+        gpu: None,
         realtime: None,
         fake: core::cell::RefCell::new(trial::Fake::default()),
         pool: Vec::new(),
@@ -1794,6 +1800,11 @@ fn main(info: &'static StartInfo) -> ! {
     if alaya_sys::inspect(at(net)).is_ok_and(|i| i.is(Kind::Endpoint)) {
         w.net = Some(net::Net::new(net));
         net::HAVE_XFER.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+    // The render node (milestone 9, step 2), when the card can draw.
+    let gpu = g + lx::G_GPU;
+    if alaya_sys::inspect(at(gpu)).is_ok_and(|i| i.is(Kind::Endpoint)) {
+        w.gpu = gpu::Gpu::new(gpu);
     }
     let mut rep = w.new_rep();
     say!("the Linux world is ready ({MACHINE})");
