@@ -470,7 +470,11 @@ fn private_handed(x: &mut Session<'_>, pass: &mut dyn FnMut(&str)) {
         "asking for a private file by name did not wait for the person"
     );
     assert!(
-        !log_has(&term, "private:"),
+        // "private: not listed" comes before the program asks, and may
+        // be in the log already; what it got may not.
+        !log_has(&term, "private: handed")
+            && !log_has(&term, "private: kept")
+            && !log_has(&term, "private: failed"),
         "the program went on before you answered"
     );
     // Handed over: it reads it.
