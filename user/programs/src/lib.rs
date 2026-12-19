@@ -1922,6 +1922,9 @@ pub mod linux {
     /// drew and a second program could not draw into its picture, 2 when
     /// there is no render node (the card has no 3D part).
     pub const GPU: u64 = 15;
+    /// A C++ program on LLVM's C++ library: containers, exceptions,
+    /// threads, objects made before main (milestone 9, step 3a).
+    pub const CXX: u64 = 16;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

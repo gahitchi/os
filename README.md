@@ -134,12 +134,12 @@ Needs Rust (the version in `rust-toolchain.toml` is installed automatically by
 rustup), `git`, `make`, a C compiler, `clang`, `lld` and `llvm-ar` (for
 Alaya's own C library and the Linux test programs), `curl` (the first build
 downloads the source of musl, the C library of the Linux test programs,
-and of bash, zlib, git, ripgrep and coreutils, and checks each fingerprint; the
+and of bash, zlib, git, ripgrep, coreutils and LLVM's C++ library, and checks each fingerprint; the
 first build takes a few minutes longer for them), `xorriso` and `qemu-system-x86_64`. On
 Debian or Ubuntu:
 
 ```sh
-sudo apt install build-essential git curl xorriso clang lld llvm qemu-system-x86 ovmf
+sudo apt install build-essential git curl xorriso clang lld llvm cmake ninja-build qemu-system-x86 ovmf
 cargo xtask run              # build the image and boot it, serial on this terminal
 cargo xtask test --cpus 8    # boot and check every core came up
 cargo xtask run --uefi       # boot with UEFI firmware instead of BIOS

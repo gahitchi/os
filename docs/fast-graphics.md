@@ -92,7 +92,35 @@ fill the first one's picture with green: the card refuses, and the picture
 stays orange. Boot check 152 (after the 3D check) runs it: with a 3D part
 it must draw and be kept apart; without one there must be no render node.
 A machine started with `--gpu3d` leaves the desktop to a person, so the
-check starts the Linux world itself (61 checks there).
+check starts the Linux world itself (62 checks there, with the C++ check
+below).
+
+## Step 9-3a: the C++ library
+
+Mesa, the 3D library Linux programs draw with, is written partly in C++
+(its shader compiler), as many big Linux programs are. C++ programs need a
+C++ library beside the C library: containers, text, threads, and
+exceptions, which jump back through several calls and undo everything
+made on the way.
+
+`xtask/src/cxx.rs` builds LLVM's C++ library (libc++, its exception
+support libc++abi, and the unwinder libunwind) from LLVM's 18.1.8 source,
+checked by its SHA-256, on Alaya's musl, for each processor family, the
+same way musl and the ported programs are built. The three are joined into
+one static `libc++.a`, made so that it can also go inside a shared library,
+as Mesa's drivers are. musl has no helper for clean-up of per-thread
+objects, so libc++abi uses its own; the compiler's helpers come from
+Rust's copy for Linux on musl. Building it needs `cmake` and `ninja`. The
+three Linux kernel names for futexes that LLVM's library needs and musl
+does not carry are in `user/linux/include/linux/futex.h`.
+
+The test program `user/linux/tests/cxx.cpp` sorts, counts and formats with
+the standard containers, throws an exception through five calls and checks
+that everything made on the way was undone, has four threads take turns
+with a lock, a condition and an atomic wait, uses per-thread objects and
+shared pointers, and prints from objects made before `main` and undone
+after it. Boot check 153 runs it; the two-world check compares its output
+with the same file run on Linux.
 
 ## Trying it
 
@@ -110,7 +138,7 @@ GitHub's test machine runs the "3D screen card" job.
 
 `cargo xtask test --gpu3d` boots the way `cargo xtask run --gpu3d` does:
 the boot checks run up to the desktop's first setup, which is left to a
-person, then the 3D check and the render node check (61 checks). The scripted desktop checks need
+person, then the 3D check, the render node check and the C++ check (62 checks). The scripted desktop checks need
 fixed 1280 by 800 screens and a second screen to plug in, and QEMU 8's
 OpenGL windows cannot give them that: GTK fits each output to a 640 by 480
 window, and SDL stops when the second output is used. They keep running
@@ -120,8 +148,9 @@ comparisons are skipped there too.
 
 ## What comes next
 
-- **9-3**: Mesa built on GitHub's machine for the Linux world: OpenGL
-  (virgl) first; a spinning-cube program draws and is checked.
+- **9-3b**: Mesa built on GitHub's machine for the Linux world, on the
+  C++ library above: OpenGL (virgl) first; a spinning-cube program draws
+  and is checked.
 - **9-4**: Vulkan through Venus (QEMU 9.2 or newer, on the laptop), with
   memory the program and the card share.
 - **9-5**: 3D pictures in Alaya's windows, full-screen games drawn straight
