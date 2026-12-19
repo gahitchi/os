@@ -30,6 +30,13 @@
 
 namespace {
 
+// Each line goes out when it ends, so a run that stops shows how far
+// it got (the output is the same).
+struct Unbuffered {
+    Unbuffered() { std::setvbuf(stdout, nullptr, _IOLBF, 0); }
+};
+Unbuffered unbuffered;
+
 // Made before main, undone after it, in reverse order.
 struct Announce {
     const char *name;

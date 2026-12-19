@@ -819,6 +819,8 @@ impl World {
     fn futex(&mut self, t: usize, a: [u64; 6]) -> Ans {
         const WAIT: u64 = 0;
         const WAKE: u64 = 1;
+        const REQUEUE: u64 = 3;
+        const CMP_REQUEUE: u64 = 4;
         const WAIT_BITSET: u64 = 9;
         const WAKE_BITSET: u64 = 10;
         let p = self.task(t).proc;
@@ -852,8 +854,51 @@ impl World {
                 Ans::Wait(Block::Futex { addr, until })
             }
             WAKE | WAKE_BITSET => Ans::Now(self.futex_wake(p, addr, a[2]) as i64),
+            // Wake some waiters and move others to wait on a second
+            // address (C libraries' condition variables: the waiters go
+            // over to the lock instead of all waking at once). The
+            // number to move is in the timeout's place.
+            REQUEUE | CMP_REQUEUE => {
+                let to = a[4];
+                if !to.is_multiple_of(4) {
+                    return Ans::Now(-e::EINVAL);
+                }
+                if op == CMP_REQUEUE {
+                    let Some(now) = self.get_u32(p, addr) else {
+                        return Ans::Now(-e::EFAULT);
+                    };
+                    if now != a[5] as u32 {
+                        return Ans::Now(-e::EAGAIN);
+                    }
+                }
+                let woken = self.futex_wake(p, addr, a[2]);
+                let moved = self.futex_requeue(p, addr, to, a[3]);
+                Ans::Now((woken + moved) as i64)
+            }
             _ => Ans::Now(-e::ENOSYS),
         }
+    }
+
+    /// Move up to `n` threads of process `p` waiting on `from` to wait
+    /// on `to` instead (their time limits stay).
+    fn futex_requeue(&mut self, p: usize, from: u64, to: u64, n: u64) -> u64 {
+        let mut moved = 0;
+        for task in self.tasks.iter_mut().flatten() {
+            if moved >= n.min(i32::MAX as u64) {
+                break;
+            }
+            if task.proc != p {
+                continue;
+            }
+            if let Some(w) = task.waiting.as_mut()
+                && let Block::Futex { addr, until } = w.block
+                && addr == from
+            {
+                w.block = Block::Futex { addr: to, until };
+                moved += 1;
+            }
+        }
+        moved
     }
 
     /// Wake up to `n` threads of process `p` waiting on `addr`.
