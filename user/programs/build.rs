@@ -56,6 +56,74 @@ fn linux_tests(dir: &str) {
     }
     libc_tests(&cc, &arch, &linux, &out, &copies);
     shared_tests(&cc, &arch, &linux, &out, &copies);
+    cxx_tests(&arch, &linux, &out, &copies);
+}
+
+/// Linux test programs in C++ (milestone 9, step 3a), on LLVM's C++
+/// library (`ALAYA_CXX`, built by `cargo xtask` from source) and musl.
+/// Without either, each is an empty file, which the world does not carry.
+const CXX_TESTS: [&str; 1] = ["cxx"];
+
+fn cxx_tests(arch: &str, linux: &Path, out: &Path, copies: &Path) {
+    println!("cargo:rerun-if-env-changed=ALAYA_CXX");
+    let cxx = env::var("CXX").unwrap_or_else(|_| "clang++".into());
+    let musl = env::var_os("ALAYA_MUSL").map(PathBuf::from);
+    let libcxx = env::var_os("ALAYA_CXX").map(PathBuf::from);
+    for name in CXX_TESTS {
+        let elf = out.join(format!("linux-{name}"));
+        let (Some(musl), Some(libcxx)) = (&musl, &libcxx) else {
+            println!("cargo:warning=no ALAYA_MUSL or ALAYA_CXX: the Linux test {name} is left out");
+            fs::write(&elf, []).unwrap();
+            continue;
+        };
+        let lib = musl.join("lib");
+        let status = Command::new(&cxx)
+            .arg(format!("--target={arch}-linux-musl"))
+            .args(["-nostdinc", "-nostdinc++", "-isystem"])
+            .arg(libcxx.join("include").join("c++").join("v1"))
+            .arg("-isystem")
+            .arg(musl.join("include"))
+            .args(if arch == "aarch64" {
+                &["-mno-outline-atomics"][..]
+            } else {
+                &[][..]
+            })
+            .args([
+                "-std=c++20",
+                "-nostdlib",
+                "-static",
+                "-fno-pie",
+                "-O2",
+                "-Wall",
+                "-Werror",
+                "-fuse-ld=lld",
+                "-Wl,--build-id=none",
+                "-Wl,--gc-sections",
+                "-Wl,--strip-all",
+                "-o",
+            ])
+            .arg(&elf)
+            .arg(lib.join("crt1.o"))
+            .arg(lib.join("crti.o"))
+            .arg(linux.join("tests").join(format!("{name}.cpp")))
+            .arg(libcxx.join("lib").join("libc++.a"))
+            .arg(lib.join("libc.a"))
+            // The compiler's helpers (128-bit numbers, ARM's software long
+            // double), from Rust's own copy: on ARM the one C programs use
+            // (Rust's copy for Linux on ARM asks for Rust's unwinding), on
+            // the PC Rust's copy for Linux on musl (the bare one does
+            // floating point in software, which C++ code does not).
+            .arg(if arch == "aarch64" {
+                rust_helpers("aarch64-unknown-none")
+            } else {
+                rust_helpers("x86_64-unknown-linux-musl")
+            })
+            .arg(lib.join("crtn.o"))
+            .status()
+            .unwrap_or_else(|e| panic!("{cxx} (clang++ and lld build the C++ tests): {e}"));
+        assert!(status.success(), "{cxx} failed on the Linux test {name}");
+        let _ = fs::copy(&elf, copies.join(name));
+    }
 }
 
 /// The shared libraries the Linux world shows in `/lib`, and the test
@@ -191,13 +259,18 @@ fn builtins(arch: &str) -> Option<PathBuf> {
     if arch != "aarch64" {
         return None;
     }
+    Some(rust_helpers("aarch64-unknown-none"))
+}
+
+/// Rust's compiler helpers library for the Rust target `target`.
+fn rust_helpers(target: &str) -> PathBuf {
     let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let out = Command::new(rustc)
         .args(["--print", "sysroot"])
         .output()
         .expect("rustc --print sysroot");
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
-    let dir = sysroot.join("lib/rustlib/aarch64-unknown-none/lib");
+    let dir = sysroot.join("lib/rustlib").join(target).join("lib");
     let found = fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -206,7 +279,7 @@ fn builtins(arch: &str) -> Option<PathBuf> {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("libcompiler_builtins-") && n.ends_with(".rlib"))
         });
-    Some(found.expect("Rust's compiler helpers for aarch64-unknown-none"))
+    found.unwrap_or_else(|| panic!("Rust's compiler helpers for {target}"))
 }
 
 /// Real Linux programs built from their source by `cargo xtask`

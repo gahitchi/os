@@ -186,16 +186,29 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The source archive of `p`, downloaded once and checked every time.
 fn tarball(p: &Port) -> Result<PathBuf, String> {
+    fetch(p.name, p.version, p.file, p.sha256, p.sources)
+}
+
+/// `file` (part of `name` at `version`), downloaded once into
+/// `build/downloads/` from the first of `sources` that gives a copy with
+/// SHA-256 `sha256`, and checked every time.
+pub fn fetch(
+    name: &str,
+    version: &str,
+    file: &str,
+    sha256: &str,
+    sources: &[&str],
+) -> Result<PathBuf, String> {
     let dir = root().join("build").join("downloads");
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(p.file);
+    let path = dir.join(file);
     let checked =
-        |path: &Path| fs::read(path).is_ok_and(|d| hex(&alaya_crypto::sha256(&d)) == p.sha256);
+        |path: &Path| fs::read(path).is_ok_and(|d| hex(&alaya_crypto::sha256(&d)) == sha256);
     if checked(&path) {
         return Ok(path);
     }
-    for url in p.sources {
-        println!("{}: downloading {url}", p.name);
+    for url in sources {
+        println!("{name}: downloading {url}");
         let part = path.with_extension("part");
         let ok = Command::new("curl")
             .args(["-fsSL", "--retry", "3", "--max-time", "600", "-o"])
@@ -208,14 +221,10 @@ fn tarball(p: &Port) -> Result<PathBuf, String> {
             return Ok(path);
         }
         let _ = fs::remove_file(&part);
-        println!("{}: no good copy from {url}", p.name);
+        println!("{name}: no good copy from {url}");
     }
     Err(format!(
-        "could not get {} {} with SHA-256 {}; place {} in {}",
-        p.name,
-        p.version,
-        p.sha256,
-        p.file,
+        "could not get {name} {version} with SHA-256 {sha256}; place {file} in {}",
         dir.display()
     ))
 }

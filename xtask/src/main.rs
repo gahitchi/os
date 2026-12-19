@@ -7,6 +7,7 @@
 //! curl for the Linux test programs and their C library (musl).
 
 mod bundles;
+mod cxx;
 mod model;
 mod musl;
 mod ports;
@@ -427,12 +428,15 @@ fn build_init(arch: Arch, release: bool) -> Result<PathBuf, String> {
     let musl = musl::ensure(arch)?;
     // Real Linux programs built on it (milestone 8b, step 3c).
     let ports = ports::ensure(arch, &musl)?;
+    // The C++ library on it (milestone 9, step 3a).
+    let cxx = cxx::ensure(arch, &musl)?;
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(root())
         .env("RUSTFLAGS", USER_RUSTFLAGS)
         .env("ALAYA_MUSL", &musl)
         .env("ALAYA_PORTS", &ports)
+        .env("ALAYA_CXX", &cxx)
         .args([
             "build",
             "--package",
