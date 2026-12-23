@@ -47,6 +47,25 @@ pub(crate) fn linux_3d(x: &mut Session<'_>, info: &BootInfo, pass: &mut dyn FnMu
         pass("a card without a 3D part has no render node for Linux programs");
     }
     cxx(pass);
+    cube(draws, pass);
+}
+
+/// A turning cube, drawn with OpenGL ES through the 3D library Mesa (step
+/// 3b). Without a 3D part Mesa must still load and say there is no card.
+fn cube(draws: bool, pass: &mut dyn FnMut(&str)) {
+    let w = crate::m8f::run_linux_words(lx::CUBE);
+    say!("cube: exit {}, {} bytes printed", w[0], w[1]);
+    let want = if draws { 0 } else { 2 };
+    assert!(
+        w[0] == want,
+        "the cube program ended with {} instead of {want} (see its lines above)",
+        w[0]
+    );
+    pass(if draws {
+        "a Linux program draws a turning cube with OpenGL ES: Mesa finds the screen card by itself, and every point looked at has the right colour"
+    } else {
+        "the 3D library Mesa loads in the Linux world and says politely that this screen card does not draw"
+    });
 }
 
 /// What the C++ test program prints (the two-world check compares the

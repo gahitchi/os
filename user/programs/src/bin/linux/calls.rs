@@ -447,6 +447,11 @@ pub const STAT: (usize, usize, usize, usize) = (128, 16, 48, 56);
 pub const STAT_UID: usize = 28;
 #[cfg(target_arch = "aarch64")]
 pub const STAT_UID: usize = 24;
+/// Where `st_rdev` goes.
+#[cfg(target_arch = "x86_64")]
+pub const STAT_RDEV: usize = 40;
+#[cfg(target_arch = "aarch64")]
+pub const STAT_RDEV: usize = 32;
 /// Where `st_nlink` goes, and whether it is 8 bytes (PC) or 4 (ARM).
 #[cfg(target_arch = "x86_64")]
 pub const STAT_NLINK: (usize, bool) = (16, true);

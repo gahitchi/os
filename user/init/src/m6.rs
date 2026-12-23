@@ -328,7 +328,7 @@ impl Seat<'_> {
         for i in x.slots..x.slots + SPAN {
             let _ = alaya_sys::delete(k.at(i));
         }
-        let mut shared = [(0u64, 0u64, 0u64); 24];
+        let mut shared = [(0u64, 0u64, 0u64); 28];
         let fixed = [
             (x.shared, d::JOB_PAGE),
             (x.ring, d::RING_PAGE),

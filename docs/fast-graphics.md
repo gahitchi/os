@@ -49,7 +49,7 @@ The screen driver now has a **3D window** for this
   frames, each one when the card is done: what the card offers, the
   card's description of a kind of work, contexts, pictures, drawing
   commands and copies between a picture and its memory.
-- The **3D memory**: four 2 MiB pages (8 MiB) that the card reaches, the
+- The **3D memory**: eight 2 MiB pages (16 MiB) that the card reaches, the
   screen driver maps and the Linux world maps. Drawing commands, the
   card's descriptions and the pictures' memory all live there. The driver
   checks every offset against it, so a client can point the card at
@@ -92,8 +92,8 @@ fill the first one's picture with green: the card refuses, and the picture
 stays orange. Boot check 152 (after the 3D check) runs it: with a 3D part
 it must draw and be kept apart; without one there must be no render node.
 A machine started with `--gpu3d` leaves the desktop to a person, so the
-check starts the Linux world itself (62 checks there, with the C++ check
-below).
+check starts the Linux world itself (63 checks there, with the C++ check
+and the cube below).
 
 ## Step 9-3a: the C++ library
 
@@ -122,6 +122,58 @@ shared pointers, and prints from objects made before `main` and undone
 after it. Boot check 153 runs it; the two-world check compares its output
 with the same file run on Linux.
 
+## Step 9-3b: Mesa, and a turning cube
+
+Linux programs and games do not talk to a card themselves. They ask for
+drawing in a common language, OpenGL, and a library turns that into work
+for the card. On Linux that library is **Mesa**.
+
+`xtask/src/mesa.rs` builds Mesa 26.3.2 from its source for each processor
+family, on Alaya's musl and the C++ library above, checked by its SHA-256
+like everything else that is fetched. Only what is needed is built: the
+driver for the virtio screen card (`virgl`), EGL (how a program asks for a
+drawing place) and OpenGL ES; desktop OpenGL is inside the driver too. No
+drivers for other cards, no window systems yet, no software drawing. The
+Linux world shows three shared libraries in `/lib`: `libEGL.so.1`,
+`libGLESv2.so.2` and `libgallium-26.3.2.so`, the driver both use.
+
+Mesa's build is written in Python (its build tool Meson, and scripts that
+write parts of its source): Mesa's own choice, used only while building.
+Nothing of it goes into Alaya. Building needs `bison`, `flex`,
+`pkg-config` and `python3` with `mako` and `yaml`; Meson itself is fetched
+at a fixed version.
+
+What the Linux world learned for it:
+
+- **Finding the card.** Mesa looks for the card by its device number, so
+  `stat` now gives `/dev/dri/renderD128` its number (226, 128), and a small
+  `/sys` describes one virtio screen card (`linux/sysfs.rs`). It is always
+  the same description at the same made-up place: a program learns that it
+  can draw, nothing about the machine. Without a 3D part there is no
+  `/sys`.
+- **Uploads inside the drawing commands.** Mesa puts many copies from a
+  picture's memory to the card in the middle of its drawing commands. The
+  world looks for them before it hands the commands on, and brings the
+  program's copy of that memory in step first (and back afterwards, for
+  copies from the card).
+- **Fences.** A program may ask for a file that says when the card is done.
+  Every request already waits for the card, so the file is ready at once.
+- The 3D memory grew from 8 to 16 MiB.
+
+The test program `user/linux/tests/cube.c` draws a turning cube with
+OpenGL ES: a colour and a checkered pattern on each face, in perspective,
+60 frames, with only the depth buffer keeping the far faces behind the near
+ones. For five of the frames it copies the picture back and works out by
+itself, for a grid of points, which square of which face a line from the
+camera through that point meets first. The card must have drawn that
+colour there. Boot check 154 runs it. On a card without a 3D part the same
+check makes sure that Mesa loads (on both processor families) and says
+politely that there is nothing to draw with.
+
+Not yet: programs get their picture back by copying it. A window on
+Alaya's desktop that shows it comes with step 9-5, and memory that the
+program and the card truly share with step 9-4.
+
 ## Trying it
 
 ```
@@ -138,7 +190,7 @@ GitHub's test machine runs the "3D screen card" job.
 
 `cargo xtask test --gpu3d` boots the way `cargo xtask run --gpu3d` does:
 the boot checks run up to the desktop's first setup, which is left to a
-person, then the 3D check, the render node check and the C++ check (62 checks). The scripted desktop checks need
+person, then the 3D check, the render node check, the C++ check and the cube (63 checks). The scripted desktop checks need
 fixed 1280 by 800 screens and a second screen to plug in, and QEMU 8's
 OpenGL windows cannot give them that: GTK fits each output to a 640 by 480
 window, and SDL stops when the second output is used. They keep running
@@ -148,9 +200,6 @@ comparisons are skipped there too.
 
 ## What comes next
 
-- **9-3b**: Mesa built on GitHub's machine for the Linux world, on the
-  C++ library above: OpenGL (virgl) first; a spinning-cube program draws
-  and is checked.
 - **9-4**: Vulkan through Venus (QEMU 9.2 or newer, on the laptop), with
   memory the program and the card share.
 - **9-5**: 3D pictures in Alaya's windows, full-screen games drawn straight

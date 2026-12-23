@@ -4,10 +4,13 @@
 //!
 //! Host tools needed: git, make, a C compiler (to build Limine's small
 //! installer), xorriso, and qemu-system-x86_64; clang, lld, llvm-ar and
-//! curl for the Linux test programs and their C library (musl).
+//! curl for the Linux test programs and their C library (musl); cmake and
+//! ninja for the C++ library; bison, flex, pkg-config and python3 (with
+//! mako and yaml) for the 3D library Mesa, whose own build needs them.
 
 mod bundles;
 mod cxx;
+mod mesa;
 mod model;
 mod musl;
 mod ports;
@@ -430,10 +433,13 @@ fn build_init(arch: Arch, release: bool) -> Result<PathBuf, String> {
     let ports = ports::ensure(arch, &musl)?;
     // The C++ library on it (milestone 9, step 3a).
     let cxx = cxx::ensure(arch, &musl)?;
+    // The 3D library on both (milestone 9, step 3b).
+    let mesa = mesa::ensure(arch, &musl, &cxx)?;
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(root())
         .env("RUSTFLAGS", USER_RUSTFLAGS)
+        .env("ALAYA_MESA", &mesa)
         .env("ALAYA_MUSL", &musl)
         .env("ALAYA_PORTS", &ports)
         .env("ALAYA_CXX", &cxx)
@@ -1373,8 +1379,8 @@ const LINUX_OUT_MARKER: &str = "linux: ";
 /// not run here. Nor is `claude`: the program check 147 downloads from
 /// the test publisher (this machine's own `hello`, which init compares
 /// with `/bin/hello` in Alaya; step 5d). Nor is `gpu`: it draws on
-/// Alaya's screen card (step 9-2).
-const ONLY_IN_ALAYA: [&str; 4] = ["net", "sends", "claude", "gpu"];
+/// Alaya's screen card (step 9-2), as `cube` does (step 9-3b).
+const ONLY_IN_ALAYA: [&str; 5] = ["net", "sends", "claude", "gpu", "cube"];
 
 /// Linux test programs that share their libraries (milestone 8b, step 2c).
 const SHARED_TESTS: [&str; 1] = ["shared"];

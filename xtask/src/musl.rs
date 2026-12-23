@@ -101,13 +101,18 @@ pub fn rust_builtins(arch: Arch) -> Result<Option<PathBuf>, String> {
     if arch != Arch::Aarch64 {
         return Ok(None);
     }
+    builtins_of("aarch64-unknown-none").map(Some)
+}
+
+/// Rust's compiler helpers library for the Rust target `target`.
+pub fn builtins_of(target: &str) -> Result<PathBuf, String> {
     let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let out = Command::new(rustc)
         .args(["--print", "sysroot"])
         .output()
         .map_err(|e| format!("rustc --print sysroot: {e}"))?;
     let sysroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let dir = sysroot.join("lib/rustlib/aarch64-unknown-none/lib");
+    let dir = sysroot.join("lib/rustlib").join(target).join("lib");
     let found = fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -116,9 +121,7 @@ pub fn rust_builtins(arch: Arch) -> Result<Option<PathBuf>, String> {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("libcompiler_builtins-") && n.ends_with(".rlib"))
         });
-    found
-        .map(Some)
-        .ok_or_else(|| format!("no compiler helpers in {}", dir.display()))
+    found.ok_or_else(|| format!("no compiler helpers in {}", dir.display()))
 }
 
 /// musl's headers and libraries for `arch`, built if missing:

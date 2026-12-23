@@ -1070,7 +1070,7 @@ pub mod seat {
         /// Given to the screen driver after its first three handles.
         pub const G_3D: u64 = 3;
         /// The 3D memory: 2 MiB pages, as the card sees them.
-        pub const POOL_PAGES: u64 = 4;
+        pub const POOL_PAGES: u64 = 8;
         pub const POOL_BYTES: u64 = POOL_PAGES << 21;
         pub const IOVA_POOL: u64 = 0x4800_0000;
         /// Where the screen driver sees the 3D memory.
@@ -1925,6 +1925,10 @@ pub mod linux {
     /// A C++ program on LLVM's C++ library: containers, exceptions,
     /// threads, objects made before main (milestone 9, step 3a).
     pub const CXX: u64 = 16;
+    /// Draws a turning cube with OpenGL ES through the 3D library Mesa
+    /// (milestone 9, step 3b): exit 0 when every frame it looked at was
+    /// right, 2 when there is no render node and Mesa said so politely.
+    pub const CUBE: u64 = 17;
     /// Their arguments after their name, and their environment; the
     /// two-world check runs them on Linux the same way.
     pub const ARGS: [&str; 2] = ["one", "two"];

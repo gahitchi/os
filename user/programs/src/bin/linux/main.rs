@@ -43,6 +43,7 @@ mod signals;
 #[allow(dead_code)]
 #[path = "../../../../apps/src/store.rs"]
 mod store;
+mod sysfs;
 mod trial;
 mod tty;
 mod window;

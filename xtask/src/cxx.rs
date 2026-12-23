@@ -177,3 +177,14 @@ fn which(name: &str) -> String {
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| name.to_string())
 }
+
+/// The compiler's helpers C++ code calls (128-bit numbers, ARM's
+/// software long double), from Rust's own copy: on ARM the one C programs
+/// use, on the PC Rust's copy for Linux on musl (the bare one does
+/// floating point in software).
+pub fn helpers(arch: Arch) -> Result<PathBuf, String> {
+    match musl::rust_builtins(arch)? {
+        Some(rlib) => Ok(rlib),
+        None => musl::builtins_of("x86_64-unknown-linux-musl"),
+    }
+}
