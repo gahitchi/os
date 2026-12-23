@@ -57,6 +57,73 @@ fn linux_tests(dir: &str) {
     libc_tests(&cc, &arch, &linux, &out, &copies);
     shared_tests(&cc, &arch, &linux, &out, &copies);
     cxx_tests(&arch, &linux, &out, &copies);
+    mesa_tests(&cc, &arch, &linux, &out);
+}
+
+/// The 3D library Mesa (milestone 9, step 3b; `ALAYA_MESA`, built by
+/// `cargo xtask` from source), which the Linux world shows in `/lib`, and
+/// the test program `cube` that draws with it. Without it or musl all are
+/// empty files, which the world does not carry.
+fn mesa_tests(cc: &str, arch: &str, linux: &Path, out: &Path) {
+    println!("cargo:rerun-if-env-changed=ALAYA_MESA");
+    let libs = ["libEGL.so.1", "libGLESv2.so.2", "libgallium.so"];
+    let prog = out.join("linux-cube");
+    let musl = env::var_os("ALAYA_MUSL").map(PathBuf::from);
+    let mesa = env::var_os("ALAYA_MESA").map(PathBuf::from);
+    let (Some(musl), Some(mesa)) = (musl, mesa) else {
+        println!("cargo:warning=no ALAYA_MUSL or ALAYA_MESA: the 3D library is left out");
+        println!("cargo:rustc-env=ALAYA_MESA_VERSION=none");
+        for f in libs {
+            fs::write(out.join(format!("linux-lib-{f}")), []).unwrap();
+        }
+        fs::write(&prog, []).unwrap();
+        return;
+    };
+    // Its version is part of its driver's name.
+    let version = fs::read_to_string(mesa.join("version")).expect("Mesa's version");
+    println!("cargo:rustc-env=ALAYA_MESA_VERSION={version}");
+    let from = mesa.join("lib");
+    println!("cargo:rerun-if-changed={}", from.display());
+    for f in libs {
+        fs::copy(from.join(f), out.join(format!("linux-lib-{f}"))).expect("Mesa's libraries");
+    }
+    let lib = musl.join("lib");
+    let status = Command::new(cc)
+        .arg(format!("--target={arch}-linux-musl"))
+        .args(["-nostdinc", "-isystem"])
+        .arg(musl.join("include"))
+        .arg("-isystem")
+        .arg(mesa.join("include"))
+        .args([
+            "-nostdlib",
+            "-O2",
+            "-Wall",
+            "-Werror",
+            "-fPIE",
+            "-pie",
+            "-fuse-ld=lld",
+            "-Wl,--build-id=none",
+            "-Wl,--strip-all",
+            "-Wl,-z,max-page-size=4096",
+            // What Mesa's libraries need of each other is found when the
+            // program starts.
+            "-Wl,--allow-shlib-undefined",
+        ])
+        .arg(format!("-Wl,--dynamic-linker=/lib/ld-musl-{arch}.so.1"))
+        .arg("-o")
+        .arg(&prog)
+        .arg(lib.join("Scrt1.o"))
+        .arg(lib.join("crti.o"))
+        .arg(linux.join("tests").join("cube.c"))
+        .arg(from.join("libEGL.so.1"))
+        .arg(from.join("libGLESv2.so.2"))
+        .arg("-L")
+        .arg(&lib)
+        .arg("-lc")
+        .arg(lib.join("crtn.o"))
+        .status()
+        .unwrap_or_else(|e| panic!("{cc} (clang and lld build the Linux tests): {e}"));
+    assert!(status.success(), "{cc} failed on the Linux test cube");
 }
 
 /// Linux test programs in C++ (milestone 9, step 3a), on LLVM's C++

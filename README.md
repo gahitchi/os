@@ -17,8 +17,10 @@ The full design is in [`docs/design/`](docs/design/), starting with
 part that hands Alaya's drawing to the real graphics card of the machine
 it runs on. Alaya's screen driver now finds it, lists what kinds of 3D work
 it offers, and checks that it really draws: the card fills a picture with
-a colour and Alaya reads it back (`cargo xtask run --gpu3d`). How it works
-and what comes next: [`docs/fast-graphics.md`](docs/fast-graphics.md).
+a colour and Alaya reads it back (`cargo xtask run --gpu3d`). Linux
+programs draw on it with OpenGL through Mesa, the 3D library Linux itself
+uses: a boot check draws a turning cube and looks at the picture. How it
+works and what comes next: [`docs/fast-graphics.md`](docs/fast-graphics.md).
 
 **Milestone 8 (in progress): apps that are not built in.** Apps come as
 signed bundles you install and approve line by line; updates can never take
@@ -139,7 +141,7 @@ first build takes a few minutes longer for them), `xorriso` and `qemu-system-x86
 Debian or Ubuntu:
 
 ```sh
-sudo apt install build-essential git curl xorriso clang lld llvm cmake ninja-build qemu-system-x86 ovmf
+sudo apt install build-essential git curl xorriso clang lld llvm cmake ninja-build bison flex pkg-config python3-mako python3-yaml qemu-system-x86 ovmf
 cargo xtask run              # build the image and boot it, serial on this terminal
 cargo xtask test --cpus 8    # boot and check every core came up
 cargo xtask run --uefi       # boot with UEFI firmware instead of BIOS

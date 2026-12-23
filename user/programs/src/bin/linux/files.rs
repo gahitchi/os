@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use crate::{Ans, Block, World, e};
+use crate::{Ans, Block, World, e, sysfs};
 
 /// A Linux test program carried by the world.
 pub struct Test {
@@ -31,14 +31,14 @@ macro_rules! tests {
 
 /// The programs in `/bin`, in the order Alaya names them
 /// (`alaya_programs::linux::HELLO`...).
-pub const TESTS: [Test; 17] = tests!(
+pub static TESTS: [Test; 18] = tests!(
     "hello", "sandbox", "crash", "procs", "threads", "signals", "libc", "shared", "pty", "ask",
-    "net", "sends", "mem", "events", "bigfile", "gpu", "cxx"
+    "net", "sends", "mem", "events", "bigfile", "gpu", "cxx", "cube"
 );
 
 /// Real Linux programs in `/bin` (milestone 8b, step 3c), built from
 /// their source at fixed versions (`xtask/src/ports.rs`).
-pub const PORTS: [Test; 4] = tests!("bash", "git", "rg", "coreutils");
+pub static PORTS: [Test; 4] = tests!("bash", "git", "rg", "coreutils");
 
 /// The everyday commands in `/bin` (step 5j, decision 195): each is the
 /// one `coreutils` program, which acts as the command it is started as.
@@ -80,8 +80,13 @@ const ALPINE_LIBC: &str = "libc.musl-x86_64.so.1";
 #[cfg(target_arch = "aarch64")]
 const ALPINE_LIBC: &str = "libc.musl-aarch64.so.1";
 
-pub const LIBS: [Test; 3] = libs!(
-    LOADER => "libc.so", "libc.so" => "libc.so", "libgreet.so" => "libgreet.so"
+/// Then the 3D library Mesa (milestone 9, step 3b, `xtask/src/mesa.rs`):
+/// EGL and OpenGL ES, and the driver both use, under the name they ask
+/// for it by (its version is in it).
+pub static LIBS: [Test; 6] = libs!(
+    LOADER => "libc.so", "libc.so" => "libc.so", "libgreet.so" => "libgreet.so",
+    "libEGL.so.1" => "libEGL.so.1", "libGLESv2.so.2" => "libGLESv2.so.2",
+    concat!("libgallium-", env!("ALAYA_MESA_VERSION"), ".so") => "libgallium.so"
 );
 
 /// The library file at `path` (`/lib/...`).
@@ -99,7 +104,9 @@ pub fn library(path: &str) -> Option<&'static [u8]> {
 /// what it writes (decision 169). Descriptions of processes and the
 /// system's own libraries and settings are not.
 pub fn is_data(path: &str) -> bool {
-    !path.starts_with("/proc/") && !path.starts_with("/lib/") && !path.starts_with("/etc/")
+    !["/proc/", "/lib/", "/etc/", "/sys/"]
+        .iter()
+        .any(|own| path.starts_with(own))
 }
 
 /// The program file named `name` in `/bin`.
@@ -555,6 +562,18 @@ impl World {
         if path == "/dev/dri" && self.has_gpu() {
             return Ok(Node::Dir(String::from(path)));
         }
+        // What the 3D library looks up about the card (step 3b).
+        if self.has_gpu()
+            && let Some((path, entry)) = sysfs::find(path)
+        {
+            return Ok(match entry {
+                sysfs::Entry::File(text) => Node::File {
+                    bytes: Bytes::Static(text.as_bytes()),
+                    path,
+                },
+                _ => Node::Dir(path),
+            });
+        }
         if let Some(n) = path.strip_prefix("/dev/pts/") {
             return self.pts(n).map(Node::PtySlave).ok_or(-e::ENOENT);
         }
@@ -650,6 +669,9 @@ impl World {
                 for d in ["bin", "dev", "home", "lib", "proc", "tmp"] {
                     add(d, 4);
                 }
+                if self.has_gpu() {
+                    add("sys", 4);
+                }
             }
             "/bin" => {
                 for t in TESTS.iter().chain(PORTS.iter()) {
@@ -687,6 +709,11 @@ impl World {
                 add("self", 4);
                 for q in self.procs.iter().flatten().filter(|q| q.alive()) {
                     add(&alloc::format!("{}", q.pid), 4);
+                }
+            }
+            _ if path == "/sys" || path.starts_with("/sys/") => {
+                for (name, kind) in sysfs::list(path) {
+                    add(name, kind);
                 }
             }
             _ if path.starts_with("/proc/") => {
@@ -1309,7 +1336,16 @@ impl World {
             Node::Dir(d) => self.home_time(d),
             _ => self.home.as_ref().map_or(0, |h| h.born()),
         };
-        self.stat_raw(p, mode, len, links, ino, mine, when, buf)
+        let r = self.stat_raw(p, mode, len, links, ino, mine, when, buf);
+        // A device's number (st_rdev): the 3D library Mesa finds the
+        // screen card by it (milestone 9, step 3b).
+        if r == 0 && matches!(node, Node::Gpu) {
+            let dev = u64::from(sysfs::RENDER_MAJOR << 8 | sysfs::RENDER_MINOR);
+            if !self.put(p, buf + crate::calls::STAT_RDEV as u64, &dev.to_le_bytes()) {
+                return -e::EFAULT;
+            }
+        }
+        r
     }
 
     /// When the file or folder at `path` changed (step 5h): a Linux home
@@ -1455,6 +1491,10 @@ impl World {
             x[to..to + 8].copy_from_slice(&st[from..from + 8]);
             x[to + 8..to + 12].copy_from_slice(&st[from + 8..from + 12]);
         }
+        // A device's own number, major and minor.
+        let dev = u64_at(crate::calls::STAT_RDEV) as u32;
+        x[128..132].copy_from_slice(&(dev >> 8).to_le_bytes());
+        x[132..136].copy_from_slice(&(dev & 0xff).to_le_bytes());
         // Device 0:1, as st_dev.
         x[140..144].copy_from_slice(&1u32.to_le_bytes());
         out.copy_from_slice(&x);
@@ -1547,6 +1587,10 @@ impl World {
                 let q = self.proc_named(p, who)?;
                 let o = self.ofd(q, n.parse().ok()?)?;
                 Some(self.node_name(&self.files.open[&o].node))
+            })
+            .or_else(|| {
+                let to = self.has_gpu().then(|| sysfs::link(&full)).flatten()?;
+                Some(String::from(to))
             });
         let Some(t) = target else {
             return if self.lookup(p, &full).is_ok() {

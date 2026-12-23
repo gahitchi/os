@@ -14,7 +14,10 @@
 //! buffer object gets its own pages with a copy, kept in step at the
 //! points Linux's programs already mark: the copy goes to the 3D memory
 //! before each transfer to the card, and comes back after each transfer
-//! from it. Every request waits for the card, so waiting is free.
+//! from it. Drawing commands may name such transfers too (Mesa sends its
+//! uploads that way, step 3b): the world looks for them before it hands
+//! the commands on. Every request waits for the card, so waiting is free,
+//! and a fence is a file that is always ready.
 //! Memory the program and the card truly share comes with Vulkan (step
 //! 9-4).
 
@@ -59,6 +62,48 @@ const PARAM_SUPPORTED_CAPSET_IDS: u64 = 7;
 const CONTEXT_PARAM_CAPSET_ID: u64 = 1;
 /// EXECBUFFER: the program wants a fence file back.
 const EXECBUF_FENCE_FD_OUT: u32 = 2;
+const O_CLOEXEC: u64 = 0o2000000;
+
+/// virgl's drawing commands that copy between a picture and its memory:
+/// each is a word (number | kind << 8 | words after it << 16), then its
+/// words. [`TRANSFER3D`] names the picture in its first word;
+/// [`COPY_TRANSFER3D`] names the one whose memory is used in its
+/// twelfth, and says in its fourteenth whether it copies from the card.
+const TRANSFER3D: u32 = 43;
+const TRANSFER3D_WORDS: usize = 13;
+const COPY_TRANSFER3D: u32 = 45;
+const COPY_TRANSFER3D_WORDS: usize = 14;
+const COPY_FROM_CARD: u32 = 2;
+
+/// The pictures whose memory the drawing commands `cmds` use: (number on
+/// the card, whether the card writes to it).
+fn transfers(cmds: &[u8]) -> Vec<(u32, bool)> {
+    let word = |i: usize| u32_at(cmds, i * 4);
+    let words = cmds.len() / 4;
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words {
+        let head = word(at);
+        let len = (head >> 16) as usize;
+        if at + len >= words {
+            break;
+        }
+        let one = match head & 0xff {
+            TRANSFER3D if len >= TRANSFER3D_WORDS => Some((word(at + 1), word(at + 13) == 2)),
+            COPY_TRANSFER3D if len >= COPY_TRANSFER3D_WORDS => {
+                Some((word(at + 12), word(at + 14) & COPY_FROM_CARD != 0))
+            }
+            _ => None,
+        };
+        if let Some(x) = one
+            && !found.contains(&x)
+        {
+            found.push(x);
+        }
+        at += len + 1;
+    }
+    found
+}
 
 /// One open render node: its context on the card (0: not made yet) and
 /// its buffer objects by handle.
@@ -363,17 +408,37 @@ impl World {
                     return Err(-e::EINVAL);
                 }
                 let src = self.bytes(p, cmds, len).ok_or(-e::EFAULT)?;
+                let used = transfers(src);
                 pool()[..len as usize].copy_from_slice(src);
+                let used: Vec<(u32, Bo, bool)> = used
+                    .into_iter()
+                    .filter_map(|(res, from_card)| {
+                        let d = self.gpu.as_ref()?.opens.get(&o)?;
+                        let (h, bo) = d.bos.iter().find(|(_, b)| b.res == u64::from(res))?;
+                        Some((*h, *bo, from_card))
+                    })
+                    .collect();
+                for &(h, bo, _) in used.iter().filter(|x| !x.2) {
+                    self.gpu_views_out(o, h, bo);
+                }
                 let gpu = self.gpu.as_mut().unwrap();
                 let n = gpu.ctx(o, 0)?;
                 if len > 0 {
                     gpu.call(g3d::SUBMIT, &[n, 0, len])?;
                 }
+                for &(h, bo, _) in used.iter().filter(|x| x.2) {
+                    self.gpu_views_in(o, h, bo);
+                }
                 // The work is done already: a program asking for a fence
-                // file gets none (-1), which means "nothing to wait for".
+                // file gets one that is ready (an event file that has
+                // happened; poll says so at once).
                 if flags & EXECBUF_FENCE_FD_OUT != 0 {
+                    let fd = self.eventfd(p, 1, O_CLOEXEC);
+                    if fd < 0 {
+                        return Err(fd);
+                    }
                     let b = self.bytes(p, arg, 32).ok_or(-e::EFAULT)?;
-                    b[28..32].copy_from_slice(&(-1i32).to_le_bytes());
+                    b[28..32].copy_from_slice(&(fd as i32).to_le_bytes());
                 }
                 Ok(0)
             }
